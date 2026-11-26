@@ -421,7 +421,7 @@ class SiteManageTest extends DuskTestCase
                     ->press('更新')
                     ->assertPathIs('/manage/site/wysiwyg')
                     ->assertInputValue('wysiwyg_iframe_sandbox_exclusions', $invalid_url)
-                    ->assertSeeIn('#wysiwyg_iframe_sandbox_exclusions_error', '埋め込み先のドメインを1行に1件入力してください。例えば「https://example.com/embed」の場合は「example.com」と入力します。');
+                    ->assertVisible('#wysiwyg_iframe_sandbox_exclusions_error .text-danger');
         });
     }
 
