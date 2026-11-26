@@ -198,6 +198,9 @@
     $plugins = "plugins  : '" . $plugins . "',";
 
     // 文字サイズの選択
+    $iframe_sandbox_exclusions = explode("\n", Configs::getConfigsValue($cc_configs, 'wysiwyg_iframe_sandbox_exclusions', ''));
+    $iframe_sandbox_exclusions = array_values(array_filter($iframe_sandbox_exclusions, 'strlen'));
+
     $toolbar_fontsizeselect = '';
     if (Configs::getConfigsValue($cc_configs, 'fontsizeselect')) {
         $toolbar_fontsizeselect = '| fontsize';
@@ -297,7 +300,7 @@
     tinymce.init({
         // see) https://www.tiny.cloud/docs/tinymce/latest/content-filtering/#sandbox-iframes-exclusions
         sandbox_iframes: true,
-        // ホワイトリストにはTinyMCEのデフォルト値を設定
+        // 既定の除外先にサイト管理で設定したドメインを追加
         sandbox_iframes_exclusions: [
             'youtube.com',
             'youtu.be',
@@ -310,7 +313,8 @@
             'open.spotify.com',
             'giphy.com',
             'dai.ly',
-            'codepen.io'
+            'codepen.io',
+            ...@json($iframe_sandbox_exclusions)
         ],
         @if(isset($target_class) && $target_class)
             selector : 'textarea.{{$target_class}}',

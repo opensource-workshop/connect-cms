@@ -1400,6 +1400,31 @@ class SiteManage extends ManagePluginBase
      */
     public function saveWysiwyg($request, $id = null)
     {
+        abort_unless($request->isMethod('POST'), 405);
+
+        $sandbox_exclusions = [];
+        $validated = $request->validate([
+            'wysiwyg_iframe_sandbox_exclusions' => [
+                'bail',
+                'nullable',
+                'string',
+                'max:4096',
+                function ($attribute, $value, $fail) use (&$sandbox_exclusions) {
+                    $domains = array_filter(array_map('trim', preg_split('/\R/', $value)), 'strlen');
+                    foreach ($domains as $domain) {
+                        if (strpos($domain, '.') === false || substr($domain, -1) === '.'
+                            || filter_var($domain, FILTER_VALIDATE_IP)
+                            || !filter_var($domain, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) {
+                            $fail('埋め込み先のドメインを1行に1件入力してください。例えば「https://example.com/embed」の場合は「example.com」と入力します。');
+                            return;
+                        }
+                        // TinyMCEは比較前に埋め込み先のホストから www. を取り除く。
+                        $sandbox_exclusions[] = preg_replace('/^www\./i', '', strtolower($domain));
+                    }
+                },
+            ],
+        ], [], ['wysiwyg_iframe_sandbox_exclusions' => 'iframeの制限を解除するドメイン']);
+
         // wysiwygで文字サイズの使用
         $configs = Configs::updateOrCreate(
             ['name' => 'fontsizeselect'],
@@ -1411,6 +1436,13 @@ class SiteManage extends ManagePluginBase
             ['name' => 'resized_image_size_initial'],
             ['category' => 'wysiwyg', 'value' => $request->resized_image_size_initial]
         );
+
+        if (array_key_exists('wysiwyg_iframe_sandbox_exclusions', $validated)) {
+            Configs::updateOrCreate(
+                ['name' => 'wysiwyg_iframe_sandbox_exclusions'],
+                ['category' => 'wysiwyg', 'value' => implode("\n", array_unique($sandbox_exclusions))]
+            );
+        }
 
         // WYSIWYG設定画面に戻る
         return redirect("/manage/site/wysiwyg")->with('flash_message', '更新しました。');

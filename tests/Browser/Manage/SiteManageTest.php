@@ -39,6 +39,7 @@ class SiteManageTest extends DuskTestCase
         $this->saveAnalytics();
         $this->favicon();
         $this->wysiwyg();
+        $this->wysiwygInvalidIframeSandboxExclusion();
         $this->document();
         //$this->saveFavicon();
     }
@@ -407,6 +408,21 @@ class SiteManageTest extends DuskTestCase
              "comment": "<ul class=\"mb-0\"><li>初期に選択させる画像サイズは1200px、800px、400px、200pxから選ぶことができます。</li></ul>"
             }
         ]', null, 3, 'basic');
+    }
+
+    /**
+     * ドメイン欄にURLを入力した場合、入力値とエラーメッセージが入力欄に表示される。
+     */
+    private function wysiwygInvalidIframeSandboxExclusion()
+    {
+        $this->browse(function (Browser $browser) {
+            $invalid_url = 'https://example.com/embed';
+            $browser->type('wysiwyg_iframe_sandbox_exclusions', $invalid_url)
+                    ->press('更新')
+                    ->assertPathIs('/manage/site/wysiwyg')
+                    ->assertInputValue('wysiwyg_iframe_sandbox_exclusions', $invalid_url)
+                    ->assertSeeIn('#wysiwyg_iframe_sandbox_exclusions_error', '埋め込み先のドメインを1行に1件入力してください。例えば「https://example.com/embed」の場合は「example.com」と入力します。');
+        });
     }
 
     /**
