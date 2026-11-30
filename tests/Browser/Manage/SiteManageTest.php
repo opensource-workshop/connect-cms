@@ -2,6 +2,7 @@
 
 namespace Tests\Browser\Manage;
 
+use App\Models\Core\Configs;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Laravel\Dusk\Browser;
 use Tests\DuskTestCase;
@@ -39,7 +40,6 @@ class SiteManageTest extends DuskTestCase
         $this->saveAnalytics();
         $this->favicon();
         $this->wysiwyg();
-        $this->wysiwygInvalidIframeSandboxExclusion();
         $this->document();
         //$this->saveFavicon();
     }
@@ -411,18 +411,51 @@ class SiteManageTest extends DuskTestCase
     }
 
     /**
-     * ドメイン欄にURLを入力した場合、入力値とエラーメッセージが入力欄に表示される。
+     * WYSIWYGは登録済みのドメインのiframeからsandboxを外し、未登録のドメインにはsandboxを付ける。
      */
-    private function wysiwygInvalidIframeSandboxExclusion()
+    public function testWysiwygAppliesSavedIframeSandboxExclusion()
     {
-        $this->browse(function (Browser $browser) {
-            $invalid_url = 'https://example.com/embed';
-            $browser->type('wysiwyg_iframe_sandbox_exclusions', $invalid_url)
-                    ->press('更新')
-                    ->assertPathIs('/manage/site/wysiwyg')
-                    ->assertInputValue('wysiwyg_iframe_sandbox_exclusions', $invalid_url)
-                    ->assertVisible('#wysiwyg_iframe_sandbox_exclusions_error .text-danger');
-        });
+        $this->login(1);
+        $field = 'wysiwyg_iframe_sandbox_exclusions';
+        $setting = Configs::where('name', $field);
+        $previous_setting = $setting->first();
+
+        Configs::updateOrCreate(
+            ['name' => $field],
+            ['category' => 'wysiwyg', 'value' => 'allowed.example.test']
+        );
+
+        try {
+            $this->browse(function (Browser $browser) {
+                $browser->visit('/manage/site/wysiwyg')
+                        ->waitUntil('window.tinymce && tinymce.get(0) && tinymce.get(0).initialized');
+
+                $sandbox_attributes = $browser->script(<<<'JS'
+                    const editor = tinymce.get(0);
+                    editor.setContent(
+                        '<iframe src="https://allowed.example.test/embed"></iframe>' +
+                        '<iframe src="https://unlisted.example.test/embed"></iframe>'
+                    );
+                    const content = new DOMParser().parseFromString(editor.getContent(), 'text/html');
+                    return Array.from(content.querySelectorAll('iframe'), iframe => [
+                        iframe.getAttribute('src'),
+                        iframe.hasAttribute('sandbox'),
+                    ]);
+                    JS
+                )[0];
+
+                $this->assertSame([
+                    ['https://allowed.example.test/embed', false],
+                    ['https://unlisted.example.test/embed', true],
+                ], $sandbox_attributes);
+            });
+        } finally {
+            if ($previous_setting) {
+                $setting->update(['value' => $previous_setting->value, 'category' => $previous_setting->category]);
+            } else {
+                $setting->delete();
+            }
+        }
     }
 
     /**
