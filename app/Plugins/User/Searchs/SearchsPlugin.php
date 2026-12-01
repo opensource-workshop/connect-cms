@@ -9,11 +9,13 @@ use Illuminate\Support\Facades\Validator;
 use App\Models\Common\Buckets;
 use App\Models\Common\Frame;
 use App\Models\Common\Page;
+use App\Models\Core\FrameConfig;
 use App\Models\User\Searchs\Searchs;
 
 use App\Plugins\User\UserPluginBase;
 use App\Traits\ConnectCommonTrait;
 
+use App\Enums\SearchsFrameConfig;
 use App\Enums\SearchsFrameSelect;
 use App\Enums\SearchsPageSelect;
 use App\Enums\SearchsTargetPlugin;
@@ -88,6 +90,17 @@ class SearchsPlugin extends UserPluginBase
             ->first();
 
         return $frame;
+    }
+
+    /**
+     * 同じ検索設定を使う別ページの結果表示フレームを取得するクエリ。
+     */
+    private function destinationFrames($page_id, $bucket_id)
+    {
+        return Frame::where('frames.plugin_name', 'searchs')
+            ->where('frames.bucket_id', $bucket_id)
+            ->where('frames.page_id', '<>', $page_id)
+            ->whereHas('page');
     }
 
     /**
@@ -227,10 +240,23 @@ class SearchsPlugin extends UserPluginBase
             }
         }
 
+        $destination_frame = null;
+        if (is_null($errors) && !empty($searchs_frame->id)) {
+            $destination_id = FrameConfig::getConfigValue($this->frame_configs, SearchsFrameConfig::searchs_destination_frame, 0);
+            if ($destination_id) {
+                $destination_frame = $this->destinationFrames($page_id, $searchs_frame->bucket_id)->with('page')->find($destination_id);
+                if ($destination_frame && ($destination_frame->isInvisiblePrivateFrame()
+                    || !$destination_frame->isVisible($destination_frame->page, $request->user()))) {
+                    $destination_frame = null;
+                }
+            }
+        }
+
         // 表示テンプレートを呼び出す。
         return $this->view(
             'searchs', [
             'searchs_frame'   => $searchs_frame,
+            'destination_frame' => $destination_frame,
             'errors'          => $errors,
             ]
         );
@@ -273,6 +299,58 @@ class SearchsPlugin extends UserPluginBase
             'link_base'       => $link_base,
             ]
         )->withInput($request->all);
+    }
+
+    /**
+     * フレーム単位の検索結果表示設定を表示する。
+     */
+    public function editView($request, $page_id, $frame_id)
+    {
+        $searchs_frame = $this->getSearchsFrame($this->frame->id);
+        $destination_frames = collect();
+        if (!empty($searchs_frame->id)) {
+            $destination_frames = $this->destinationFrames($page_id, $searchs_frame->bucket_id)
+                ->join('pages', 'frames.page_id', '=', 'pages.id')
+                ->orderBy('pages._lft')
+                ->orderBy('frames.id')
+                ->get(['frames.*', 'pages.page_name']);
+        }
+
+        return $this->view('searchs_edit_view', [
+            'searchs_frame' => $searchs_frame,
+            'destination_frames' => $destination_frames,
+            'destination_id' => FrameConfig::getConfigValue($this->frame_configs, SearchsFrameConfig::searchs_destination_frame, 0),
+        ]);
+    }
+
+    /**
+     * 同じ検索設定を使うフレームへの遷移だけを許可する。
+     */
+    public function saveView($request, $page_id, $frame_id)
+    {
+        $searchs_frame = $this->getSearchsFrame($this->frame->id);
+        abort_if(empty($searchs_frame->id), 404);
+
+        $destination_field = SearchsFrameConfig::searchs_destination_frame;
+        $validator = Validator::make($request->all(), [
+            $destination_field => [
+                'bail', 'required', 'integer', 'min:0',
+                function ($attribute, $value, $fail) use ($page_id, $searchs_frame) {
+                    if ((int) $value !== 0 && !$this->destinationFrames($page_id, $searchs_frame->bucket_id)->whereKey($value)->exists()) {
+                        $fail('同じ検索設定を使う別ページのフレームを選択してください。');
+                    }
+                },
+            ],
+        ], [], [$destination_field => SearchsFrameConfig::getDescription($destination_field)]);
+
+        if ($validator->fails()) {
+            return $this->editView($request, $page_id, $frame_id)->withErrors($validator);
+        }
+
+        FrameConfig::saveFrameConfigs($request, $this->frame->id, [$destination_field]);
+        $this->refreshFrameConfigs();
+
+        return $this->editView($request, $page_id, $frame_id)->with('message', '表示設定を変更しました。');
     }
 
     /**
