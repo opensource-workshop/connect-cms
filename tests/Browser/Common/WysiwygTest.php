@@ -37,6 +37,7 @@ class WysiwygTest extends DuskTestCase
         $this->index();
         $this->decoration();
         $this->paragraph();
+        $this->insertIcons();
         $this->color();
         $this->table();
         $this->hr();
@@ -200,7 +201,7 @@ class WysiwygTest extends DuskTestCase
         $this->browse(function (Browser $browser) {
             // 段落
             $browser->visit('/plugin/contents/edit/' . $this->frame->page_id . '/' . $this->frame->id . '/' . $this->content->id . '#frame-' . $this->frame->id)
-                    ->click('#ccMainArea .tox-tinymce .tox-toolbar__group:nth-child(3) button')
+                    ->click('#ccMainArea .tox-tinymce .tox-toolbar__group:nth-child(3) button:first-child')
                     ->pause(500)
                     ->screenshot('common/wysiwyg/paragraph/images/paragraph');
         });
@@ -211,17 +212,54 @@ class WysiwygTest extends DuskTestCase
             $this->getDuskBody(
                 'paragraph',
                 '書式（段落）',
-                '文字の書式やリンクのPDFアイコンなどの設定ができます。',
+                '文字の書式などを設定できます。',
                 '',
                 'common/wysiwyg/paragraph/index.html',
                 '[
                      {"path": "common/wysiwyg/paragraph/images/paragraph",
                       "name": "書式（段落）",
-                      "comment": "<ul class=\"mb-0\"><li>文字の書式やリンクのPDFアイコンなどの設定ができます。</li></ul>"
+                      "comment": "<ul class=\"mb-0\"><li>文字の書式などを設定できます。</li></ul>"
                      }
                  ]'
             )
         );
+    }
+
+    /**
+     * 文字を選択せずにアイコンを挿入でき、本文HTMLに単独の画像として残る。
+     */
+    private function insertIcons()
+    {
+        $this->browse(function (Browser $browser) {
+            $button = '#ccMainArea .tox-tinymce button[aria-label="アイコン"]';
+            $browser->visit('/plugin/contents/edit/' . $this->frame->page_id . '/' . $this->frame->id . '/' . $this->content->id)
+                    ->waitFor($button);
+
+            foreach (['PDF', 'Excel', 'Word', '外部サイト'] as $label) {
+                $browser->script(<<<'JS'
+                    const editor = tinymce.activeEditor;
+                    editor.setContent('<p>前後</p>');
+                    editor.focus();
+                    editor.selection.setCursorLocation(editor.getBody().firstChild.firstChild, 1);
+                    JS
+                );
+                $item = '.tox-collection__item[aria-label="' . $label . '"]';
+                $browser->click($button)
+                        ->waitFor($item)
+                        ->click($item)
+                        ->assertScript(<<<JS
+                            (() => {
+                                const html = tinymce.activeEditor.getContent();
+                                const body = new DOMParser().parseFromString(html, 'text/html').body;
+                                const image = body.querySelector('p > img[alt="$label"]');
+                                return image !== null && body.querySelector('a') === null
+                                    && image.previousSibling.textContent === '前'
+                                    && image.nextSibling.textContent === '後';
+                            })()
+                            JS
+                        );
+            }
+        });
     }
 
     /**
