@@ -236,6 +236,9 @@ class WysiwygTest extends DuskTestCase
                     ->waitFor($button);
 
             foreach (['PDF', 'Excel', 'Word', '外部サイト'] as $label) {
+                $browser->withinFrame('#ccMainArea .tox-tinymce iframe.tox-edit-area__iframe', function (Browser $editor) {
+                    $editor->waitFor('p')->click('p');
+                });
                 $browser->script(<<<'JS'
                     const editor = tinymce.activeEditor;
                     editor.setContent('<p>前後</p>');
@@ -253,8 +256,8 @@ class WysiwygTest extends DuskTestCase
                                 const body = new DOMParser().parseFromString(html, 'text/html').body;
                                 const image = body.querySelector('p > img[alt="$label"]');
                                 return image !== null && body.querySelector('a') === null
-                                    && image.previousSibling.textContent === '前'
-                                    && image.nextSibling.textContent === '後';
+                                    && image.previousSibling?.textContent === '前'
+                                    && image.nextSibling?.textContent === '後';
                             })()
                             JS
                         );
