@@ -3573,7 +3573,8 @@ ORDER BY forms_inputs_id, forms_columns_id
     private function replicateAndReplaceFileValue(Collection $input_values, Frame $frame): void
     {
         foreach ($input_values as $value) {
-            if ($value->column_type !== FormColumnType::file) {
+            // ファイル型以外、および未添付は対象外
+            if ($value->column_type !== FormColumnType::file || empty($value->value)) {
                 continue;
             }
             $upload = Uploads::find($value->value);
@@ -3636,13 +3637,14 @@ ORDER BY forms_inputs_id, forms_columns_id
                 $body .= nl2br(htmlspecialchars($value->value));
             } elseif ($value->column_type === FormColumnType::file) {
                 // ファイル型
-                $new_upload = Uploads::find($value->value);
-                if ($new_upload) {
+                if (empty($value->value)) {
+                    // 未添付は空欄のまま
+                } elseif ($new_upload = Uploads::find($value->value)) {
                     $body .= '<a href="' . url('/') . '/file/' . $new_upload->id . '" target="_blank" rel="noopener">'
                             . htmlspecialchars($new_upload->client_original_name) . '</a>';
                 } else {
                     $body .= '（ファイルが見つかりません）';
-                    Log::error('FormPlugin: 連携時にファイルが見つからなかった。（upload_id=' . $value->value . '）');
+                    Log::error('FormsPlugin: 連携時にファイルが見つかりませんでした。', ['column_name' => $value->column_name]);
                 }
             } else {
                 // その他の型

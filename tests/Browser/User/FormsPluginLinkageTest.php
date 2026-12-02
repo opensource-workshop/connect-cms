@@ -64,26 +64,56 @@ class FormsPluginLinkageTest extends DuskTestCase
     private $file_column;
 
     /**
-     * フォームのブログ・掲示板・FAQ連携を検証する
+     * 添付ファイルありでフォームのブログ・掲示板・FAQ連携を検証する
      *
      * @group user
      * @see https://readouble.com/laravel/6.x/ja/dusk.html#running-tests
      */
-    public function testOtherPluginsLinkage()
+    public function testOtherPluginsLinkageWithAttachment()
     {
+        // 準備
+        //
         $this->init();
-        $this->login(1);
 
+        $this->login(1);
         $this->createLinkageTargets();
         $this->createForm();
         $this->configureLinkage();
 
         $this->logout();
-        $this->submitForm();
+        $this->submitForm(true);
 
+        // 連携テスト
+        //
         $this->login(1);
         $this->registerOtherPlugins();
-        $this->assertLinkagePosts();
+        $this->assertLinkagePosts(true);
+    }
+
+    /**
+     * 添付ファイルなしでも他プラグインへ連携できることを検証する
+     *
+     * @group user
+     */
+    public function testOtherPluginsLinkageWithoutAttachment()
+    {
+        // 準備
+        //
+        $this->init();
+
+        $this->login(1);
+        $this->createLinkageTargets();
+        $this->createForm();
+        $this->configureLinkage();
+
+        $this->logout();
+        $this->submitForm(false);
+
+        // 連携テスト
+        //
+        $this->login(1);
+        $this->registerOtherPlugins();
+        $this->assertLinkagePosts(false);
     }
 
     /**
@@ -214,7 +244,7 @@ class FormsPluginLinkageTest extends DuskTestCase
             'forms_id' => $this->form->id,
             'column_type' => FormColumnType::file,
             'column_name' => '添付ファイル',
-            'required' => 1,
+            'required' => 0,
             // 'rule_file_extensions' => 'pdf',
             // 'rule_file_max_kb' => 10240,
             'display_sequence' => 3,
@@ -269,21 +299,28 @@ class FormsPluginLinkageTest extends DuskTestCase
     /**
      * 一般画面からフォームを送信する
      */
-    private function submitForm()
+    private function submitForm($with_attachment)
     {
-        $this->browse(function (Browser $browser) {
+        $this->browse(function (Browser $browser) use ($with_attachment) {
             $browser->visit('/test/form-linkage')
                     ->assertSee('連携テストフォーム')
                     ->type('forms_columns_value[' . $this->name_column->id . ']', '連携テスト太郎')
-                    ->type('forms_columns_value[' . $this->text_column->id . ']', self::LINKAGE_TEXT)
-                    ->attach('forms_columns_value[' . $this->file_column->id . ']', __DIR__.'/form/ドキュメント.pdf')
-                    ->press('確認画面へ')
+                    ->type('forms_columns_value[' . $this->text_column->id . ']', self::LINKAGE_TEXT);
+
+            if ($with_attachment) {
+                $browser->attach('forms_columns_value[' . $this->file_column->id . ']', __DIR__.'/form/ドキュメント.pdf');
+            }
+
+            $browser->press('確認画面へ')
                     ->pause(500)
                     ->assertSee('連携テスト太郎')
                     ->assertSee('フォーム連携の本文です。')
                     ->assertSee('2行目の本文です。')
-                    ->assertSee('3行目の本文です。')
-                    ->assertSee('ドキュメント.pdf');
+                    ->assertSee('3行目の本文です。');
+
+            if ($with_attachment) {
+                $browser->assertSee('ドキュメント.pdf');
+            }
         });
 
         $this->browse(function (Browser $browser) {
@@ -316,9 +353,14 @@ class FormsPluginLinkageTest extends DuskTestCase
             ->where('forms_columns_id', $this->file_column->id)
             ->first();
         $this->assertNotNull($file_col);
-        $upload = Uploads::find($file_col->value);
-        $this->assertNotNull($upload);
-        $this->assertEquals('ドキュメント.pdf', $upload->client_original_name);
+
+        if ($with_attachment) {
+            $upload = Uploads::find($file_col->value);
+            $this->assertNotNull($upload);
+            $this->assertEquals('ドキュメント.pdf', $upload->client_original_name);
+        } else {
+            $this->assertTrue(empty($file_col->value), '添付ファイルなしの場合はファイル項目の値が空であること。');
+        }
     }
 
     /**
@@ -340,7 +382,7 @@ class FormsPluginLinkageTest extends DuskTestCase
     /**
      * 連携先に一時保存記事が作成されたことを検証する
      */
-    private function assertLinkagePosts()
+    private function assertLinkagePosts($with_attachment = true)
     {
         $title = 'フォーム「連携テストフォーム」から連携';
 
@@ -356,14 +398,19 @@ class FormsPluginLinkageTest extends DuskTestCase
         $this->assertStringContainsString("フォーム連携の本文です。<br />\n", $blog_text);
         $this->assertStringContainsString('2行目の本文です。', $blog_text);
         $this->assertStringContainsString('3行目の本文です。', $blog_text);
-        $this->assertMatchesRegularExpression('/<a href="[^"]+\/file\/\d+"[^>]*>ドキュメント\.pdf<\/a>/', $blog_text);
+        if ($with_attachment) {
+            $this->assertMatchesRegularExpression('/<a href="[^"]+\/file\/\d+"[^>]*>ドキュメント\.pdf<\/a>/', $blog_text);
 
-        $this->assertSame(1, preg_match('/\/file\/(\d+)/', $blog_text, $matches));
-        $linked_upload = Uploads::find((int) $matches[1]);
-        $this->assertNotNull($linked_upload, 'ブログ連携本文のアップロードファイルレコードがありません。');
-        $this->assertNotEquals($this->form_frame->page_id, $linked_upload->page_id);
-        // 同じバケツを2つのページに配置し、片方だけを連携先に選んだとき、複製ファイルの page_id が選んだフレームのページになる
-        $this->assertEquals($this->blogs_frame->page_id, $linked_upload->page_id, 'ブログ連携本文のアップロードファイルのページIDが、選択したブログフレームのページIDであること。');
+            $this->assertSame(1, preg_match('/\/file\/(\d+)/', $blog_text, $matches));
+            $linked_upload = Uploads::find((int) $matches[1]);
+            $this->assertNotNull($linked_upload, 'ブログ連携本文のアップロードファイルレコードがありません。');
+            $this->assertNotEquals($this->form_frame->page_id, $linked_upload->page_id);
+            // 同じバケツを2つのページに配置し、片方だけを連携先に選んだとき、複製ファイルの page_id が選んだフレームのページになる
+            $this->assertEquals($this->blogs_frame->page_id, $linked_upload->page_id, 'ブログ連携本文のアップロードファイルのページIDが、選択したブログフレームのページIDであること。');
+        } else {
+            $this->assertStringNotContainsString('/file/', $blog_text);
+            $this->assertStringNotContainsString('ドキュメント.pdf', $blog_text);
+        }
 
         // bbs
         //
@@ -381,7 +428,12 @@ class FormsPluginLinkageTest extends DuskTestCase
         $this->assertStringContainsString("フォーム連携の本文です。<br />\n", $bbs_body);
         $this->assertStringContainsString('2行目の本文です。', $bbs_body);
         $this->assertStringContainsString('3行目の本文です。', $bbs_body);
-        $this->assertMatchesRegularExpression('/<a href="[^"]+\/file\/\d+"[^>]*>ドキュメント\.pdf<\/a>/', $bbs_body);
+        if ($with_attachment) {
+            $this->assertMatchesRegularExpression('/<a href="[^"]+\/file\/\d+"[^>]*>ドキュメント\.pdf<\/a>/', $bbs_body);
+        } else {
+            $this->assertStringNotContainsString('/file/', $bbs_body);
+            $this->assertStringNotContainsString('ドキュメント.pdf', $bbs_body);
+        }
 
         // faq
         //
@@ -395,7 +447,12 @@ class FormsPluginLinkageTest extends DuskTestCase
         $this->assertStringContainsString("フォーム連携の本文です。<br />\n", $faq_text);
         $this->assertStringContainsString('2行目の本文です。', $faq_text);
         $this->assertStringContainsString('3行目の本文です。', $faq_text);
-        $this->assertMatchesRegularExpression('/<a href="[^"]+\/file\/\d+"[^>]*>ドキュメント\.pdf<\/a>/', $faq_text);
+        if ($with_attachment) {
+            $this->assertMatchesRegularExpression('/<a href="[^"]+\/file\/\d+"[^>]*>ドキュメント\.pdf<\/a>/', $faq_text);
+        } else {
+            $this->assertStringNotContainsString('/file/', $faq_text);
+            $this->assertStringNotContainsString('ドキュメント.pdf', $faq_text);
+        }
     }
 
     /**
