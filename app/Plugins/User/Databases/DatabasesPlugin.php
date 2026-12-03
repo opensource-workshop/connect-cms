@@ -179,7 +179,7 @@ class DatabasesPlugin extends UserPluginBase
             )
             ->where(function ($query) {
                 // 権限によって表示する記事を絞る
-                $query = $this->appendAuthWhereBase($query, 'databases_inputs');
+                $query = $this->appendDatabaseVisibility($query);
             })
             ->whereExists(function ($query) {
                 $query->select(DB::raw(1))
@@ -202,6 +202,36 @@ class DatabasesPlugin extends UserPluginBase
     }
 
     /* private関数 */
+
+    /**
+     * 公開終了後のレコードは、このデータベースで編集できる範囲に絞る。
+     */
+    private function appendDatabaseVisibility($query)
+    {
+        $query = $this->appendAuthWhereBase($query, 'databases_inputs');
+
+        // 編集権限はバケツとフレーム単位で異なるため、既存の権限判定を使う。
+        $can_update = $this->isCan('posts.update', null, $this->frame->plugin_name, $this->buckets, $this->frame);
+        if ($can_update) {
+            // 作成者のいない既存レコードを想定し、他人のレコードも編集できるか判定する。
+            $other_post = new DatabasesInputs();
+            $other_post->id = -1;
+            if ($this->isCan('posts.update', $other_post, $this->frame->plugin_name, $this->buckets, $this->frame)) {
+                return $query;
+            }
+        }
+
+        $now = Carbon::now();
+
+        return $query->where(function ($query) use ($can_update, $now) {
+            $query->whereNull('databases_inputs.expires_at')
+                ->orWhere('databases_inputs.expires_at', '>', $now);
+
+            if ($can_update) {
+                $query->orWhere('databases_inputs.created_id', Auth::id());
+            }
+        });
+    }
 
     /**
      *  データ取得
@@ -502,7 +532,7 @@ class DatabasesPlugin extends UserPluginBase
             }
 
             // 権限によって表示する記事を絞る
-            $inputs_query = $this->appendAuthWhereBase($inputs_query, 'databases_inputs');
+            $inputs_query = $this->appendDatabaseVisibility($inputs_query);
 
             // 権限によって非表示columのdatabases_columns_id配列を取得する
             $hide_columns_ids = (new DatabasesTool())->getHideColumnsIds($columns, 'list_detail_display_flag');
@@ -864,7 +894,7 @@ class DatabasesPlugin extends UserPluginBase
 
             //  絞り込み項目の登録済み件数を表示する(beta)
             if (config('connect.DATABASES_SHOW_SEARCH_COLUMN_COUNT')) {
-                $all_databases_inputs = $this->appendAuthWhereBase(DatabasesInputs::where('databases_id', $database->id), 'databases_inputs')->get();
+                $all_databases_inputs = $this->appendDatabaseVisibility(DatabasesInputs::where('databases_id', $database->id))->get();
                 $columns_selects = $this->setColumnsSelectsRegisteredCount($columns_selects, $all_databases_inputs);
             }
 
@@ -4748,7 +4778,7 @@ AND databases_inputs.posted_at <= NOW()
 
         // 閲覧権限のある投稿のみいいねできる
         $inputs_query = DatabasesInputs::where('id', $id)->where('databases_id', $database->id);
-        $inputs_query = $this->appendAuthWhereBase($inputs_query, 'databases_inputs');
+        $inputs_query = $this->appendDatabaseVisibility($inputs_query);
         if (!$inputs_query->exists()) {
             abort(404);
         }
