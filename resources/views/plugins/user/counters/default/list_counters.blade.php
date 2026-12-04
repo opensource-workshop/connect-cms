@@ -10,7 +10,11 @@
 
 @section("plugin_setting_$frame->id")
 
-<p class="text-muted small">除外件数は、カウント要求が届いた範囲の参考値です。JavaScript を実行せずカウント要求を送らないアクセスは集計されません。</p>
+<script>
+    $(function () {
+        $('#counter-excluded-tooltip-{{ $frame->id }}').tooltip({container: 'body'});
+    });
+</script>
 
 <div class="form-group table-responsive">
     <table class="table table-hover table-sm table-striped">
@@ -19,7 +23,12 @@
                 <th>日付</th>
                 <th>通常カウント</th>
                 <th>累計</th>
-                <th>除外アクセス</th>
+                <th>
+                    除外アクセス
+                    <i id="counter-excluded-tooltip-{{ $frame->id }}" class="fas fa-info-circle text-muted"
+                        tabindex="0" data-toggle="tooltip" data-placement="top"
+                        title="bot と判定され、通常の閲覧数から除外された件数です。"></i>
+                </th>
             </tr>
         </thead>
         <tbody>
