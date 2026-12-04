@@ -16,6 +16,12 @@
     });
 </script>
 
+@can('admin_site')
+    <p class="small text-muted">
+        bot の除外ルールは「<a href="{{ url('/manage/site/botSettings') }}">bot 設定</a>」で変更できます。
+    </p>
+@endcan
+
 <div class="form-group table-responsive">
     <table class="table table-hover table-sm table-striped">
         <thead>
