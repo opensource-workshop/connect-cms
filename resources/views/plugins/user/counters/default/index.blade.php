@@ -41,6 +41,4 @@ $design_type = $plugin_frame->design_type ?? CounterDesignType::numeric;
     </div>
 @endif
 
-@include('plugins.user.counters.count_request')
-
 @endsection

@@ -127,10 +127,16 @@ class CountersPlugin extends UserPluginBase
             $token = $expires_at . '.' . $this->signCountToken($request, $counter, $expires_at);
         }
 
-        return $this->view('index', [
+        $counter_view = $this->view('index', [
             'plugin_frame' => $this->getPluginFrame($frame_id),
             'counter_count' => $counter
                 ? CounterCount::getDisplayCount($counter->id, now()->toDateString()) : new CounterCount(),
+        ]);
+
+        return view('plugins.user.counters.counter_display', [
+            'counter_view' => $counter_view,
+            'page' => $this->page,
+            'frame' => $this->frame,
             'count_token' => $token,
         ]);
     }

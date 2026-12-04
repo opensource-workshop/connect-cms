@@ -15,6 +15,8 @@ use App\Models\User\Counters\CounterCount;
 use App\Models\User\Counters\CounterFrame;
 use App\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 /**
@@ -74,6 +76,36 @@ class CounterAccessCountTest extends TestCase
         $this->assertDatabaseHas('counter_counts', [
             'counter_id' => $counter->id, 'day_count' => 1, 'total_count' => 1, 'excluded_count' => 0,
         ]);
+    }
+
+    /**
+     * 既存の独自テンプレートでも閲覧を集計し、再表示時に最新の件数を表示する。
+     */
+    public function testLegacyCustomTemplateCountsPageView(): void
+    {
+        [$page, $frame] = $this->createCounter();
+        $template = 'custom-counter-' . Str::random(12);
+        $frame->update(['template' => $template]);
+        $directory = resource_path('views/plugins/user/counters/' . $template);
+        File::makeDirectory($directory);
+
+        try {
+            File::put($directory . '/index.blade.php', <<<'BLADE'
+@extends('core.cms_frame_base')
+@section("plugin_contents_$frame->id")
+    <p id="custom-counter">独自表示 {{ $counter_count->total_count }} 件</p>
+@endsection
+BLADE
+            );
+
+            $token = $this->readToken($page, '<p id="custom-counter">独自表示 0 件</p>');
+            $this->postJson($this->countUrl($page, $frame), ['count_token' => $token], ['User-Agent' => 'Mozilla Firefox'])
+                ->assertOk()->assertJsonPath('counts.total_count', 1);
+            $this->get($page->permanent_link)->assertOk()
+                ->assertSee('<p id="custom-counter">独自表示 1 件</p>', false);
+        } finally {
+            File::deleteDirectory($directory);
+        }
     }
 
     /**
@@ -233,13 +265,16 @@ class CounterAccessCountTest extends TestCase
         return [$page, $frame, $counter];
     }
 
-    private function readToken(Page $page): string
+    private function readToken(Page $page, ?string $expected_html = null): string
     {
-        $html = $this->get($page->permanent_link)->assertOk()->getContent();
-        $this->assertSame(1, preg_match('/count_token: "([0-9]+\.[a-f0-9]{64})"/', $html, $matches));
+        $response = $this->get($page->permanent_link)->assertOk();
+        if ($expected_html !== null) {
+            $response->assertSee($expected_html, false);
+        }
+        $this->assertSame(1, preg_match_all('/count_token: "([0-9]+\.[a-f0-9]{64})"/', $response->getContent(), $matches));
         $this->withCredentials()->withCookie(config('session.cookie'), app('session')->driver()->getId());
 
-        return $matches[1];
+        return $matches[1][0];
     }
 
     private function countUrl(Page $page, Frame $frame): string
