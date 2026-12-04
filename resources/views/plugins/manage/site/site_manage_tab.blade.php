@@ -82,6 +82,8 @@
                             <a href="{{url('/manage/site/pageError')}}" class="dropdown-item">エラー設定</a>
                         @endif
 
+                        <a href="{{ url('/manage/site/botSettings') }}" class="dropdown-item @if ($function === 'botSettings') active bg-light @endif">bot 設定</a>
+
                         @if ($function == "analytics")
                             <a href="{{url('/manage/site/analytics')}}" class="dropdown-item active bg-light">アクセス解析</a>
                         @else

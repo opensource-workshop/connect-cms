@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Log;
 
 use App\Models\Core\ApiSecret;
 use App\Models\Core\Configs;
+use App\Utilities\Request\BotDetector;
 use App\Models\Core\ConfigsLoginPermits;
 use App\Models\Core\Plugins;
 use App\Models\Core\SiteTemplateApplication;
@@ -226,6 +227,8 @@ class SiteManage extends ManagePluginBase
         $role_ckeck_table["deleteFavicon"]    = array('admin_site');
         $role_ckeck_table["wysiwyg"]          = array('admin_site');
         $role_ckeck_table["saveWysiwyg"]      = array('admin_site');
+        $role_ckeck_table["botSettings"]      = array('admin_site');
+        $role_ckeck_table["saveBotSettings"]  = array('admin_site');
         $role_ckeck_table["document"]         = array('admin_site');
         $role_ckeck_table["saveDocument"]     = array('admin_site');
         $role_ckeck_table["downloadDocument"] = array('admin_site');
@@ -1446,6 +1449,58 @@ class SiteManage extends ManagePluginBase
 
         // WYSIWYG設定画面に戻る
         return redirect("/manage/site/wysiwyg")->with('flash_message', '更新しました。');
+    }
+
+    /**
+     * bot 設定画面
+     */
+    public function botSettings($request)
+    {
+        $standard_bot_keywords = BotDetector::STANDARD_KEYWORDS;
+        natcasesort($standard_bot_keywords);
+
+        return view('plugins.manage.site.bot_settings', [
+            'function' => __FUNCTION__,
+            'plugin_name' => 'site',
+            'configs' => Configs::get(),
+            'standard_bot_keywords' => $standard_bot_keywords,
+        ]);
+    }
+
+    /**
+     * bot 設定の保存
+     */
+    public function saveBotSettings($request)
+    {
+        abort_unless($request->isMethod('POST'), 405);
+
+        $bot_keywords = [];
+        $validator_values = [
+            'bot_user_agent_keywords' => [
+                'bail', 'nullable', 'string',
+                function ($attribute, $value, $fail) use (&$bot_keywords) {
+                    try {
+                        $bot_keywords = BotDetector::normalizeKeywords($value, true);
+                    } catch (\InvalidArgumentException $e) {
+                        $fail($e->getMessage());
+                    }
+                },
+            ],
+            'bot_treat_empty_user_agent_as_bot' => ['nullable', 'in:0,1'],
+        ];
+        $validator_attributes['bot_user_agent_keywords'] = '追加 bot キーワード';
+        $validator_attributes['bot_treat_empty_user_agent_as_bot'] = 'ブラウザ情報がないアクセスを bot として扱う';
+
+        $request->validate($validator_values, [], $validator_attributes);
+
+        foreach ([
+            'bot_user_agent_keywords' => implode("\n", $bot_keywords),
+            'bot_treat_empty_user_agent_as_bot' => $request->boolean('bot_treat_empty_user_agent_as_bot') ? '1' : '0',
+        ] as $name => $value) {
+            Configs::updateOrCreate(['name' => $name], ['category' => 'general', 'value' => $value]);
+        }
+
+        return redirect('/manage/site/botSettings')->with('flash_message', '更新しました。');
     }
 
     /**

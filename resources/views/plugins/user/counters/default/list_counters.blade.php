@@ -10,13 +10,16 @@
 
 @section("plugin_setting_$frame->id")
 
-<div class="form-group">
+<p class="text-muted small">除外件数は、カウント要求が届いた範囲の参考値です。JavaScript を実行せずカウント要求を送らないアクセスは集計されません。</p>
+
+<div class="form-group table-responsive">
     <table class="table table-hover table-sm table-striped">
         <thead>
             <tr>
                 <th>日付</th>
-                <th>カウント数</th>
+                <th>通常カウント</th>
                 <th>累計</th>
+                <th>除外アクセス</th>
             </tr>
         </thead>
         <tbody>
@@ -35,6 +38,7 @@
                     <td class="{{$day_of_week_class}}">{{ $counter_count->counted_at->isoFormat('YYYY/MM/DD (ddd)') }}</td>
                     <td>{{$counter_count->day_count}}</td>
                     <td>{{$counter_count->total_count}}</td>
+                    <td>{{ $counter_count->excluded_count ?? '未計測' }}</td>
                 </tr>
             @endforeach
         </tbody>
