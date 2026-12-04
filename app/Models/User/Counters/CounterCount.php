@@ -55,11 +55,41 @@ class CounterCount extends Model
     }
 
     /**
+     * 今日の行が未作成の場合も、書き込まずに表示用の値を返す。
+     */
+    public static function getDisplayCount($counter_id, string $counted_at): self
+    {
+        $today_count = self::getCount($counter_id, $counted_at);
+        if ($today_count) {
+            return $today_count;
+        }
+
+        $before_count = self::previousCount($counter_id, $counted_at);
+        $yesterday_at = Carbon::parse($counted_at)->subDay()->toDateString();
+        $display_count = new self([
+            'day_count' => 0,
+            'total_count' => $before_count->total_count ?? 0,
+        ]);
+        $display_count->yesterday_count = $before_count && $before_count->counted_at->toDateString() === $yesterday_at
+            ? $before_count->day_count : 0;
+
+        return $display_count;
+    }
+
+    private static function previousCount($counter_id, string $counted_at): ?self
+    {
+        return self::where('counter_id', $counter_id)
+            ->where('counted_at', '<', $counted_at)
+            ->orderByDesc('counted_at')
+            ->first();
+    }
+
+    /**
      * 累計・今日・昨日カウント取得. なければ作成
      */
-    public static function getCountOrCreate($counter_id)
+    public static function getCountOrCreate($counter_id, ?string $counted_at = null)
     {
-        $counted_at = now()->format('Y-m-d');
+        $counted_at = $counted_at ?? now()->toDateString();
 
         // 今日のカウント取得
         $today_count = CounterCount::getCount($counter_id, $counted_at);
@@ -67,10 +97,7 @@ class CounterCount extends Model
         // 今日のカウントない
         if (is_null($today_count)) {
             // 昨日以前の最新日データを取得
-            $before_count = CounterCount::where('counter_id', $counter_id)
-                    ->where('counted_at', '<', $counted_at)
-                    ->orderBy('counted_at', 'desc')
-                    ->first();
+            $before_count = self::previousCount($counter_id, $counted_at);
 
             // 今日カウント作成
             try {

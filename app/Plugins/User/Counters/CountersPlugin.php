@@ -47,7 +47,7 @@ class CountersPlugin extends UserPluginBase
         // 標準関数以外で画面などから呼ばれる関数の定義
         $functions = array();
         $functions['get']  = ['listCounters'];
-        $functions['post'] = [];
+        $functions['post'] = ['count'];
         return $functions;
     }
 
@@ -59,6 +59,7 @@ class CountersPlugin extends UserPluginBase
         // 権限チェックテーブル
         $role_check_table = [];
         $role_check_table["listCounters"] = ['frames.edit'];
+        $role_check_table["downloadCsv"] = ['frames.edit'];
 
         return $role_check_table;
     }
@@ -115,55 +116,133 @@ class CountersPlugin extends UserPluginBase
      */
     public function index($request, $page_id, $frame_id)
     {
-        // プラグインのフレームデータ
-        $plugin_frame = $this->getPluginFrame($frame_id);
-
-        $today_count = new CounterCount();
-
-        // バケツ設定あり
-        if (isset($this->frame) && $this->frame->bucket_id) {
-            $counter = Counter::where('bucket_id', $this->frame->bucket_id)->first();
-
-            if ($counter) {
-                // 今日のカウント取得、なければ作成
-                $today_count = CounterCount::getCountOrCreate($counter->id);
-
-                // botチェック
-                if (!RequestUtils::isBot($request)) {
-                    // セッションを利用
-                    // セッション保持期間はデフォルト2時間（config/session.phpの'lifetime'参照）
-                    $counter_histories = session('counter_histories', '');
-                    $counter_histories_array = explode(':', $counter_histories);
-
-                    if (! in_array($counter->id, $counter_histories_array)) {
-                        // カウントアップ
-                        CounterCount::where('id', $today_count->id)->update([
-                            'day_count' => DB::raw('day_count + 1'),
-                            'total_count' => DB::raw('total_count + 1'),
-                            'updated_at' => now(),
-                        ]);
-                        $today_count = CounterCount::getCount($counter->id);
-
-                        // session = カウンターid & 区切り文字
-                        $counter_histories = $counter_histories . ':' . $counter->id;
-                        // 先頭の':'を削除
-                        $counter_histories = ltrim($counter_histories, ':');
-
-                        // カウントしたカウンターIDを記録
-                        session(['counter_histories' => $counter_histories]);
-                    }
-                }
-            }
-
-            // 表示テンプレートを呼び出す。
-            return $this->view('index', [
-                'plugin_frame' => $plugin_frame,
-                'counter_count' => $today_count,
-            ]);
-        } else {
-            // バケツ空テンプレートを呼び出す。
+        if (!$this->frame->bucket_id) {
             return $this->commonView('empty_bucket');
         }
+
+        $counter = $this->getCountableCounter();
+        $token = null;
+        if ($counter && $request->hasSession()) {
+            $expires_at = now()->addMinutes(10)->timestamp;
+            $token = $expires_at . '.' . $this->signCountToken($request, $counter, $expires_at);
+        }
+
+        $counter_view = $this->view('index', [
+            'plugin_frame' => $this->getPluginFrame($frame_id),
+            'counter_count' => $counter
+                ? CounterCount::getDisplayCount($counter->id, now()->toDateString()) : new CounterCount(),
+        ]);
+
+        return view('plugins.user.counters.counter_display', [
+            'counter_view' => $counter_view,
+            'page' => $this->page,
+            'frame' => $this->frame,
+            'count_token' => $token,
+        ]);
+    }
+
+    /**
+     * 表示済みのカウンターフレームから届いた閲覧を集計する。
+     */
+    public function count($request, $page_id, $frame_id)
+    {
+        abort_unless($request->routeIs('post_json') && $request->isMethod('post'), 404);
+        abort_unless($request->route('plugin_name') === 'counters'
+            && (int)$this->page->id === (int)$page_id
+            && (int)$this->frame->id === (int)$frame_id
+            && !$this->frame->isInvisiblePrivateFrame(), 404);
+
+        $counter = $this->getCountableCounter();
+        abort_unless($counter, 404);
+
+        $token = $request->input('count_token');
+        if (!is_string($token) || !preg_match('/\A([0-9]{1,10})\.([a-f0-9]{64})\z/', $token, $matches)
+            || (int)$matches[1] <= now()->timestamp
+            || !hash_equals($this->signCountToken($request, $counter, (int)$matches[1]), $matches[2])) {
+            return response()->json(['message' => 'カウント要求が無効です。'], 403);
+        }
+
+        $excluded = RequestUtils::isBot($request);
+
+        $history = $request->session()->get('counter_histories', '');
+        if (in_array((string)$counter->id, explode(':', $history), true)) {
+            $counts = CounterCount::getDisplayCount($counter->id, now()->toDateString());
+        } else {
+            $counts = DB::transaction(function () use ($counter, $excluded) {
+                Counter::whereKey($counter->id)->where('bucket_id', $counter->bucket_id)->lockForUpdate()->firstOrFail();
+                abort_unless(Frame::whereKey($this->frame->id)->where('plugin_name', 'counters')
+                    ->where('bucket_id', $counter->bucket_id)->lockForUpdate()->first(), 404);
+
+                $count = CounterCount::getCountOrCreate($counter->id);
+                if ($excluded) {
+                    $count->excluded_count = (int)$count->excluded_count + 1;
+                } else {
+                    $count->day_count++;
+                    $count->total_count++;
+                    $count->excluded_count = $count->excluded_count ?? 0;
+                }
+
+                $count->save();
+
+                return $count;
+            }, 3);
+            $request->session()->put('counter_histories', ltrim($history . ':' . $counter->id, ':'));
+        }
+
+        // 公開テンプレートと同じ部品で桁区切りや装飾を適用する。
+        $frame = $this->getPluginFrame($frame_id);
+        $design_type = $frame->design_type ?? CounterDesignType::numeric;
+        if (!isset(CounterDesignType::enum[$design_type])) {
+            $design_type = CounterDesignType::numeric;
+        }
+        $fragments = [];
+        $values = [
+            'total_count' => (int)$counts->total_count,
+            'today_count' => (int)$counts->day_count,
+            'yesterday_count' => (int)$counts->yesterday_count,
+        ];
+        foreach ($values as $field => $value) {
+            if ($frame->{'use_' . $field}) {
+                $fragments[$field] = view('plugins.user.counters.default.index_design_' . $design_type, [
+                    'count_title' => $frame->{$field . '_title'},
+                    'count' => $value,
+                    'count_after' => $frame->{$field . '_after'},
+                ])->render();
+            }
+        }
+
+        return response()->json(['counts' => $values, 'fragments' => $fragments]);
+    }
+
+    private function getCountableCounter(): ?Counter
+    {
+        if ($this->frame->plugin_name !== 'counters' || ($this->buckets->plugin_name ?? null) !== 'counters') {
+            return null;
+        }
+
+        return Counter::where('bucket_id', $this->buckets->id)->first();
+    }
+
+    private function signCountToken($request, Counter $counter, int $expires_at): string
+    {
+        $context = implode(':', [
+            'counter-count',
+            $request->session()->getId(),
+            $this->page->id,
+            $this->frame->id,
+            $counter->id,
+            $expires_at,
+        ]);
+
+        return hash_hmac('sha256', $context, config('app.key'));
+    }
+
+    /**
+     * カウンター選択一覧と同じ有効なバケツに対象を限定する。
+     */
+    private function manageableCounters()
+    {
+        return Counter::whereIn('counters.bucket_id', Buckets::select('id')->where('plugin_name', 'counters'));
     }
 
     /**
@@ -176,8 +255,8 @@ class CountersPlugin extends UserPluginBase
     public function listBuckets($request, $page_id, $frame_id, $id = null)
     {
         // $plugin_buckets = Counter::orderBy('created_at', 'desc')->paginate(10);
-        $plugin_buckets = Counter::
-                select(
+        $plugin_buckets = $this->manageableCounters()
+                ->select(
                     'counters.id',
                     'counters.bucket_id',
                     'counters.created_at',
@@ -241,7 +320,7 @@ class CountersPlugin extends UserPluginBase
             // 表示中のバケツデータ
             'counter' => $counter,
             'counter_frame' => $this->getPluginFrame($frame_id),
-            'counter_count' => CounterCount::getCountOrCreate($counter->id),
+            'counter_count' => CounterCount::getDisplayCount($counter->id, now()->toDateString()),
         ]);
     }
 
@@ -365,32 +444,18 @@ class CountersPlugin extends UserPluginBase
      */
     public function destroyBuckets($request, $page_id, $frame_id, $counter_id)
     {
-        // deleted_id, deleted_nameを自動セットするため、複数件削除する時はdestroy()を利用する。
+        DB::transaction(function () use ($counter_id) {
+            $counter = $this->manageableCounters()->lockForUpdate()->find($counter_id);
+            if (!$counter) {
+                return;
+            }
 
-        // プラグインバケツの取得
-        $counter = Counter::find($counter_id);
-        if (empty($counter)) {
-            return;
-        }
+            CounterCount::destroy(CounterCount::where('counter_id', $counter->id)->pluck('id'));
 
-        // カウントデータ削除
-        // see) https://readouble.com/laravel/5.5/ja/collections.html#method-pluck
-        $counter_count_ids = CounterCount::where('counter_id', $counter->id)->pluck('id');
-        CounterCount::destroy($counter_count_ids);
-
-        // FrameのバケツIDの更新
-        Frame::where('bucket_id', $counter->bucket_id)->update(['bucket_id' => null]);
-
-        // delete: バケツ削除時に表示設定は消さない. 今後フレーム削除時にプラグイン側で追加処理ができるようになったら counter_frame を削除する
-        // プラグインフレームデータの削除(deleted_id を記録するために1回読んでから削除)
-        // $counter_frame = CounterFrame::where('frame_id', $frame_id)->first();
-        // $counter_frame->delete();
-
-        // バケツ削除
-        Buckets::destroy($counter->bucket_id);
-
-        // プラグインデータ削除
-        $counter->delete();
+            Frame::where('bucket_id', $counter->bucket_id)->update(['bucket_id' => null]);
+            Buckets::destroy($counter->bucket_id);
+            $counter->delete();
+        }, 3);
     }
 
     /**
@@ -417,47 +482,19 @@ class CountersPlugin extends UserPluginBase
      */
     public function downloadCsv($request, $page_id, $frame_id, $id)
     {
-        // カラム
-        $columns = [
-            'counted_at' => 'カウント日',
-            'total_count' => '累計カウント',
-            'day_count' => '当日カウント',
-        ];
+        abort_unless($this->frame->plugin_name === 'counters' && $request->route('plugin_name') === 'counters', 404);
+        $counter = $this->manageableCounters()->findOrFail($id);
+        $counter_counts = CounterCount::where('counter_id', $counter->id)->orderBy('counted_at')->get();
 
-        // 返却用配列
-        $csv_array = array();
-
-        // 見出し行
-        foreach ($columns as $columnKey => $column) {
-            $csv_array[0][$columnKey] = $column;
+        $csv_array = [['カウント日', '累計カウント', '当日カウント', '除外アクセス数']];
+        foreach ($counter_counts as $count) {
+            $csv_array[] = [
+                $count->counted_at->format('Y/m/d'),
+                $count->total_count,
+                $count->day_count,
+                $count->excluded_count ?? '未計測',
+            ];
         }
-
-        // カウントデータを取得
-        $counter_counts = CounterCount::where('counter_id', $id)
-                ->orderBy('counted_at', 'asc')
-                ->get();
-
-        // 行数
-        $csv_line_no = 1;
-
-        // データ
-        foreach ($counter_counts as $counter_count) {
-            $csv_line = [];
-            foreach ($columns as $columnKey => $column) {
-                if ($columnKey == 'counted_at') {
-                    // 日付はフォーマットを整えて出力
-                    $csv_line[$columnKey] = $counter_count->$columnKey->format('Y/m/d');
-                } else {
-                    $csv_line[$columnKey] = $counter_count->$columnKey;
-                }
-            }
-
-            $csv_array[$csv_line_no] = $csv_line;
-            $csv_line_no++;
-        }
-
-        // カウントデータを取得
-        $counter = Counter::firstOrNew(['id' => $id]);
 
         // レスポンス版
         // $filename = 'counter_counts.csv';
@@ -482,29 +519,18 @@ class CountersPlugin extends UserPluginBase
      */
     public function listCounters($request, $page_id, $frame_id, $id = null)
     {
-        // 表示中のバケツデータ
-        $counter = $this->getPluginBucket($this->getBucketId());
+        abort_unless($this->frame->plugin_name === 'counters' && $request->route('plugin_name', 'counters') === 'counters', 404);
+        $counter = $id === null
+            ? $this->manageableCounters()->where('bucket_id', $this->getBucketId())->first()
+            : $this->manageableCounters()->findOrFail($id);
 
-        $counter = new Counter();
-        if (!empty($id)) {
-            // id が渡ってくれば id が対象
-            $counter = Counter::where('id', $id)->first();
-        } else {
-            // 表示中のバケツデータ
-            $counter = $this->getPluginBucket($this->getBucketId());
-        }
-
-        if (empty($counter->id)) {
-            // バケツ空テンプレートを呼び出す。
+        if (!$counter) {
             return $this->commonView('empty_bucket_setting');
         }
 
-
-        // １ヵ月想定で30件を 日付降順 で取得
         $counter_counts = CounterCount::where('counter_id', $counter->id)
-                ->orderBy('counted_at', 'desc')->paginate(30);
+            ->orderByDesc('counted_at')->paginate(30);
 
-        // 表示テンプレートを呼び出す。
         return $this->view('list_counters', [
             'counter_counts' => $counter_counts,
             'counter' => $counter,
