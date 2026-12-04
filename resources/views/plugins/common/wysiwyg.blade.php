@@ -207,8 +207,8 @@
     }
 
     // toolbar
-    $toolbar = "undo redo | bold italic underline strikethrough subscript superscript {$toolbar_fontsizeselect} | styles | forecolor backcolor | removeformat | table hr | numlist bullist | blockquote | alignleft aligncenter alignright alignjustify | outdent indent | link | image file media | preview | code";
-    $mobile_toolbar = "undo redo | image file media | link | code | bold italic underline strikethrough subscript superscript {$toolbar_fontsizeselect} | styles | forecolor backcolor | removeformat | table hr | numlist bullist | blockquote | alignleft aligncenter alignright alignjustify | outdent indent | preview";
+    $toolbar = "undo redo | bold italic underline strikethrough subscript superscript {$toolbar_fontsizeselect} | styles cc_icons | forecolor backcolor | removeformat | table hr | numlist bullist | blockquote | alignleft aligncenter alignright alignjustify | outdent indent | link | image file media | preview | code";
+    $mobile_toolbar = "undo redo | image file media | link | code | bold italic underline strikethrough subscript superscript {$toolbar_fontsizeselect} | styles cc_icons | forecolor backcolor | removeformat | table hr | numlist bullist | blockquote | alignleft aligncenter alignright alignjustify | outdent indent | preview";
     // 簡易テンプレート設定がない場合はボタン表示しない
     if (!empty($templates_file)) {
         $toolbar .= '| cc_template ';
@@ -860,6 +860,35 @@
         }),
 
         setup: function(editor) {
+            const icons = {
+                PDF: @json(url('images/icon_pdf.png')),
+                Excel: @json(url('images/icon_excel.png')),
+                Word: @json(url('images/icon_word.png')),
+                '外部サイト': @json(url('images/icon_external.png')),
+            };
+
+            editor.ui.registry.addMenuButton('cc_icons', {
+                icon: 'emoji',
+                tooltip: 'アイコン',
+                fetch: function(callback) {
+                    callback(Object.entries(icons).map(function([label, src]) {
+                        return {
+                            type: 'menuitem',
+                            text: label,
+                            onAction: function() {
+                                editor.selection.collapse(false);
+                                // リンク内にカーソルがある場合は、リンクの直後に挿入する。
+                                const link = editor.dom.getParent(editor.selection.getNode(), 'a');
+                                if (link) {
+                                    editor.selection.setCursorLocation(link.parentNode, editor.dom.nodeIndex(link) + 1);
+                                }
+                                editor.insertContent(editor.dom.createHTML('img', { src: src, alt: label }));
+                            }
+                        };
+                    }));
+                }
+            });
+
             // see) events https://www.tiny.cloud/docs/advanced/events/
             // see) editor https://www.tiny.cloud/docs/api/tinymce/tinymce.editor/
 
