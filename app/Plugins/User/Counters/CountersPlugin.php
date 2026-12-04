@@ -71,7 +71,15 @@ class CountersPlugin extends UserPluginBase
      */
     private function getPluginFrame($frame_id)
     {
-        return CounterFrame::firstOrNew(['frame_id' => $frame_id]);
+        return CounterFrame::firstOrNew(['frame_id' => $frame_id], [
+            'design_type' => CounterDesignType::numeric,
+            'use_total_count' => 1,
+            'use_today_count' => 1,
+            'use_yesterday_count' => 1,
+            'total_count_title' => '累計',
+            'today_count_title' => '今日',
+            'yesterday_count_title' => '昨日',
+        ]);
     }
 
     /**

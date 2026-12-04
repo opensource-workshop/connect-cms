@@ -109,6 +109,42 @@ BLADE
     }
 
     /**
+     * 表示設定がないフレームでも初期設定で件数を表示し、集計後の値を反映できる。
+     */
+    public function testCountsAreDisplayedWithoutSavedFrameSettings(): void
+    {
+        [$page, $frame] = $this->createCounter(false);
+        $frame->update(['template' => 'flat']);
+
+        $token = $this->readToken($page, 'id="counter-total_count-' . $frame->id . '"');
+        $response = $this->postJson($this->countUrl($page, $frame), ['count_token' => $token], ['User-Agent' => 'Mozilla Firefox'])
+            ->assertOk()
+            ->assertJsonPath('counts.total_count', 1)
+            ->assertJsonStructure(['fragments' => ['total_count', 'today_count', 'yesterday_count']]);
+        $this->assertStringContainsString('累計 1', $response->json('fragments.total_count'));
+        $this->assertStringContainsString('今日 1', $response->json('fragments.today_count'));
+        $this->assertStringContainsString('昨日 0', $response->json('fragments.yesterday_count'));
+        $this->assertDatabaseMissing('counter_frames', ['frame_id' => $frame->id]);
+    }
+
+    /**
+     * 保存済みの非表示指定は、ページ表示と集計後の更新用 HTML に反映する。
+     */
+    public function testSavedFrameSettingsKeepCountsHidden(): void
+    {
+        [$page, $frame] = $this->createCounter();
+        $frame->update(['template' => 'flat']);
+        CounterFrame::where('frame_id', $frame->id)->update(['use_today_count' => 0]);
+
+        $this->get($page->permanent_link)->assertOk()->assertDontSee('id="counter-today_count-' . $frame->id . '"', false);
+        $token = $this->readToken($page, 'id="counter-total_count-' . $frame->id . '"');
+        $response = $this->postJson($this->countUrl($page, $frame), ['count_token' => $token], ['User-Agent' => 'Mozilla Firefox'])
+            ->assertOk()
+            ->assertJsonPath('counts.today_count', 1);
+        $this->assertArrayNotHasKey('today_count', $response->json('fragments'));
+    }
+
+    /**
      * 除外対象のアクセスは日別の除外件数にだけ反映する。
      *
      * @dataProvider userAgents
@@ -248,7 +284,7 @@ BLADE
         }
     }
 
-    private function createCounter(): array
+    private function createCounter(bool $with_frame_settings = true): array
     {
         $page = Page::factory()->create();
         $bucket = Buckets::factory()->create(['plugin_name' => 'counters']);
@@ -260,7 +296,9 @@ BLADE
             'bucket_id' => $bucket->id,
             'content_open_type' => ContentOpenType::always_open,
         ]);
-        CounterFrame::create(['frame_id' => $frame->id, 'design_type' => 'numeric_comma', 'total_count_title' => '累計']);
+        if ($with_frame_settings) {
+            CounterFrame::create(['frame_id' => $frame->id, 'design_type' => 'numeric_comma', 'total_count_title' => '累計']);
+        }
 
         return [$page, $frame, $counter];
     }
