@@ -11,6 +11,7 @@ use App\Models\Common\Frame;
 use App\Models\User\Counters\Counter;
 use App\Models\User\Counters\CounterFrame;
 use App\Models\User\Counters\CounterCount;
+use App\Services\Counters\CounterAccessStatistics;
 
 use App\Plugins\User\UserPluginBase;
 use App\Enums\CounterDesignType;
@@ -176,12 +177,13 @@ class CountersPlugin extends UserPluginBase
         if (in_array((string)$counter->id, explode(':', $history), true)) {
             $counts = CounterCount::getDisplayCount($counter->id, now()->toDateString());
         } else {
-            $counts = DB::transaction(function () use ($counter, $excluded) {
+            $counts = DB::transaction(function () use ($counter, $excluded, $request) {
                 Counter::whereKey($counter->id)->where('bucket_id', $counter->bucket_id)->lockForUpdate()->firstOrFail();
                 abort_unless(Frame::whereKey($this->frame->id)->where('plugin_name', 'counters')
                     ->where('bucket_id', $counter->bucket_id)->lockForUpdate()->first(), 404);
 
-                $count = CounterCount::getCountOrCreate($counter->id);
+                $counted_at = now()->toImmutable();
+                $count = CounterCount::getCountOrCreate($counter->id, $counted_at->toDateString());
                 if ($excluded) {
                     $count->excluded_count = (int)$count->excluded_count + 1;
                 } else {
@@ -191,6 +193,9 @@ class CountersPlugin extends UserPluginBase
                 }
 
                 $count->save();
+                if (!$excluded) {
+                    app(CounterAccessStatistics::class)->recordUserAgent($counter->id, $counted_at, (string)$request->header('User-Agent'));
+                }
 
                 return $count;
             }, 3);
@@ -250,7 +255,7 @@ class CountersPlugin extends UserPluginBase
      */
     private function manageableCounters()
     {
-        return Counter::whereIn('counters.bucket_id', Buckets::select('id')->where('plugin_name', 'counters'));
+        return Counter::withCounterBucket();
     }
 
     /**
@@ -459,6 +464,7 @@ class CountersPlugin extends UserPluginBase
             }
 
             CounterCount::destroy(CounterCount::where('counter_id', $counter->id)->pluck('id'));
+            app(CounterAccessStatistics::class)->deleteForCounter($counter->id);
 
             Frame::where('bucket_id', $counter->bucket_id)->update(['bucket_id' => null]);
             Buckets::destroy($counter->bucket_id);

@@ -56,13 +56,27 @@ class BotDetector
 
     public static function matches(string $user_agent, string $additional_keywords = ''): bool
     {
-        foreach (array_merge(self::STANDARD_KEYWORDS, self::normalizeKeywords($additional_keywords)) as $keyword) {
-            if (mb_stripos($user_agent, $keyword, 0, 'UTF-8') !== false) {
+        return self::isBot($user_agent, self::normalizeKeywords($additional_keywords), false);
+    }
+
+    public static function isBot(string $user_agent, array $additional_keywords, bool $treat_empty_as_bot): bool
+    {
+        if ($treat_empty_as_bot && preg_match('/\A[\s\p{Z}]*\z/u', $user_agent) === 1) {
+            return true;
+        }
+
+        foreach (array_merge(self::STANDARD_KEYWORDS, $additional_keywords) as $keyword) {
+            if (self::matchesKeyword($user_agent, $keyword)) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    public static function matchesKeyword(string $user_agent, string $keyword): bool
+    {
+        return mb_stripos($user_agent, $keyword, 0, 'UTF-8') !== false;
     }
 
     /**
