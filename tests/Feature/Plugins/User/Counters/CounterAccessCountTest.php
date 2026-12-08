@@ -331,6 +331,7 @@ BLADE
             'bot_treat_empty_user_agent_as_bot' => '1',
         ])->assertOk()
             ->assertSee('新たな除外対象は 1 件')->assertSee($user_agent)
+            ->assertSeeInOrder(['除外範囲の確認結果', 'サイト全体の bot 設定を更新'])
             ->assertDontSee($user_agent, false)->assertDontSee('Other counter');
         $this->assertDatabaseHas('configs', ['name' => 'bot_user_agent_keywords', 'value' => 'PreviouslyAllowed']);
 
@@ -371,9 +372,8 @@ BLADE
             'bot_user_agent_keywords' => str_repeat('X', 101),
             'bot_treat_empty_user_agent_as_bot' => '0',
         ];
-        $this->post($settings_url, $draft + [
-            'switch_counter' => '1',
-            'investigation_counter_id' => $other_counter->id,
+        $this->post($settings_url . '?switch_counter=1', $draft + [
+            'selected_investigation_counter_id' => $other_counter->id,
         ])->assertOk()->assertSee($draft['bot_user_agent_keywords'])
             ->assertSee('value="' . $other_counter->id . '" selected', false)
             ->assertSee('計測を停止')
@@ -428,7 +428,10 @@ BLADE
             'candidate_keyword' => 'SampleMonitor',
         ];
         $this->post($settings_url, $draft)->assertOk()
-            ->assertSee("ManualEntry\nSampleMonitor")->assertDontSee('保存前の除外範囲');
+            ->assertSee("ManualEntry\nSampleMonitor")
+            ->assertSeeInOrder(['カウンターのブラウザ情報を計測', 'bot の判定ルール', '追加キーワードの候補',
+                '追加 bot キーワード', '除外範囲の確認', 'サイト全体の bot 設定を更新'])
+            ->assertDontSee('除外範囲の確認結果');
         $this->assertDatabaseHas('configs', ['name' => 'bot_user_agent_keywords', 'value' => 'KnownClient']);
 
         $draft['candidate_keyword'] = 'Chrome';

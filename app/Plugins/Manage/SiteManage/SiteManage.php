@@ -1473,7 +1473,7 @@ class SiteManage extends ManagePluginBase
             ->orderBy('counters.name')->orderBy('counters.id')
             ->get(['counters.id', 'counters.name', 'counter_investigations.ends_at']);
         $switch_counter = $request->isMethod('POST') && $request->has('switch_counter');
-        $requested_id = $switch_counter ? $request->input('investigation_counter_id') : $request->query('investigation_counter_id');
+        $requested_id = $switch_counter ? $request->input('selected_investigation_counter_id') : $request->query('investigation_counter_id');
         $has_requested_id = $switch_counter || $request->query->has('investigation_counter_id');
         $selected_counter = $has_requested_id
             ? $investigation_counters->first(function ($counter) use ($requested_id) {
@@ -1529,7 +1529,8 @@ class SiteManage extends ManagePluginBase
         $validated = $request->validate(['investigation_counter_id' => ['required', 'integer', 'min:1']]);
         app(CounterAccessStatistics::class)->start((int)$validated['investigation_counter_id']);
 
-        return redirect('/manage/site/botSettings?investigation_counter_id=' . $validated['investigation_counter_id'] . '#counter-investigation')->with('flash_message', 'ブラウザ情報の計測を開始しました。');
+        return redirect('/manage/site/botSettings?investigation_counter_id=' . $validated['investigation_counter_id'] . '#counter-investigation')->with('flash_message', 'ブラウザ情報の計測を開始しました。')
+            ->withInput($request->only('bot_user_agent_keywords', 'bot_treat_empty_user_agent_as_bot'));
     }
 
     public function stopCounterInvestigation($request)
@@ -1544,7 +1545,7 @@ class SiteManage extends ManagePluginBase
         return redirect('/manage/site/botSettings?investigation_counter_id=' . $validated['investigation_counter_id'] . '#counter-investigation')->with(
             'flash_message',
             $stopped ? 'ブラウザ情報の計測を停止しました。' : '対象の計測は終了しています。'
-        );
+        )->withInput($request->only('bot_user_agent_keywords', 'bot_treat_empty_user_agent_as_bot'));
     }
 
     /**
