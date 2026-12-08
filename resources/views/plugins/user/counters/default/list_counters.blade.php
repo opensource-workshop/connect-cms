@@ -19,6 +19,7 @@
 @can('admin_site')
     <p class="small text-muted">
         bot の除外ルールは「<a href="{{ url('/manage/site/botSettings') }}">bot 設定</a>」で変更できます。
+        <a href="{{ url('/manage/site/botSettings') }}?investigation_counter_id={{ $counter->id }}#counter-investigation">このカウンターのブラウザ情報を計測する</a>
     </p>
 @endcan
 

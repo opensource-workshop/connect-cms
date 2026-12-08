@@ -3,6 +3,7 @@
 namespace App\Plugins\Manage\SiteManage;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Lang;
@@ -16,6 +17,7 @@ use App\Models\Core\ConfigsLoginPermits;
 use App\Models\Core\Plugins;
 use App\Models\Core\SiteTemplateApplication;
 use App\Models\Core\UsersColumnsSet;
+use App\Models\User\Counters\Counter;
 use App\Models\Common\Categories;
 use App\Models\Common\Group;
 use App\Models\Common\Holiday;
@@ -28,6 +30,7 @@ use App\Enums\BaseLoginRedirectPage;
 use App\Enums\StatusType;
 use App\Enums\SmartphoneMenuTemplateType;
 use App\Utilities\File\FileUtils;
+use App\Services\Counters\CounterAccessStatistics;
 use App\Services\SiteTemplates\SiteTemplateService;
 use App\Services\SiteTemplates\SiteTemplatePreflight;
 use InvalidArgumentException;
@@ -229,6 +232,8 @@ class SiteManage extends ManagePluginBase
         $role_ckeck_table["saveWysiwyg"]      = array('admin_site');
         $role_ckeck_table["botSettings"]      = array('admin_site');
         $role_ckeck_table["saveBotSettings"]  = array('admin_site');
+        $role_ckeck_table["startCounterInvestigation"] = array('admin_site');
+        $role_ckeck_table["stopCounterInvestigation"] = array('admin_site');
         $role_ckeck_table["document"]         = array('admin_site');
         $role_ckeck_table["saveDocument"]     = array('admin_site');
         $role_ckeck_table["downloadDocument"] = array('admin_site');
@@ -1458,13 +1463,89 @@ class SiteManage extends ManagePluginBase
     {
         $standard_bot_keywords = BotDetector::STANDARD_KEYWORDS;
         natcasesort($standard_bot_keywords);
+        $configs = Configs::get();
+        $saved = [
+            'keywords' => BotDetector::normalizeKeywords((string)Configs::getConfigsValue($configs, 'bot_user_agent_keywords', '')),
+            'empty_as_bot' => (string)Configs::getConfigsValue($configs, 'bot_treat_empty_user_agent_as_bot', '1') === '1',
+        ];
+        $investigation_counters = Counter::withCounterBucket()
+            ->leftJoin('counter_investigations', 'counter_investigations.counter_id', '=', 'counters.id')
+            ->orderBy('counters.name')->orderBy('counters.id')
+            ->get(['counters.id', 'counters.name', 'counter_investigations.ends_at']);
+        $switch_counter = $request->isMethod('POST') && $request->has('switch_counter');
+        $requested_id = $switch_counter ? $request->input('selected_investigation_counter_id') : $request->query('investigation_counter_id');
+        $has_requested_id = $switch_counter || $request->query->has('investigation_counter_id');
+        $selected_counter = $has_requested_id
+            ? $investigation_counters->first(function ($counter) use ($requested_id) {
+                return (is_string($requested_id) || is_int($requested_id)) && (string)$counter->id === (string)$requested_id;
+            })
+            : ($investigation_counters->firstWhere('ends_at', '!=', null) ?? $investigation_counters->first());
+        $selected_counter_id = $selected_counter->id ?? null;
+        $counter_unavailable = $has_requested_id && $selected_counter_id === null;
+        $keep_draft = $request->isMethod('POST') && ($switch_counter || $counter_unavailable);
+        $draft_keywords = $keep_draft ? $request->input('bot_user_agent_keywords') : null;
+        $proposed = $request->isMethod('POST') && !$keep_draft ? $this->validateBotSettings($request) : null;
+        $append_candidate = $proposed !== null && $request->has('candidate_keyword');
+        $show_preview = $proposed !== null && !$append_candidate;
+        $investigation = $selected_counter_id === null ? null
+            : app(CounterAccessStatistics::class)->investigation($selected_counter_id, $saved, $show_preview ? $proposed : null);
 
-        return view('plugins.manage.site.bot_settings', [
+        if ($append_candidate) {
+            $candidate = $request->input('candidate_keyword');
+            $keywords = array_column($investigation['keyword_candidates'] ?? [], 'keyword');
+            if (!in_array($candidate, $keywords, true)) {
+                throw ValidationException::withMessages(['bot_user_agent_keywords' => '候補が更新されました。計測結果から選び直してください。']);
+            }
+
+            try {
+                $proposed['keywords'] = BotDetector::normalizeKeywords(implode("\n", array_merge($proposed['keywords'], [$candidate])), true);
+            } catch (InvalidArgumentException $e) {
+                throw ValidationException::withMessages(['bot_user_agent_keywords' => $e->getMessage()]);
+            }
+        }
+
+        return response()->view('plugins.manage.site.bot_settings', [
             'function' => __FUNCTION__,
             'plugin_name' => 'site',
-            'configs' => Configs::get(),
+            'configs' => $configs,
             'standard_bot_keywords' => $standard_bot_keywords,
+            'proposed' => $proposed,
+            'draft_keywords' => $keep_draft ? (is_string($draft_keywords) ? $draft_keywords : '') : null,
+            'draft_empty_as_bot' => $keep_draft ? $request->boolean('bot_treat_empty_user_agent_as_bot') : null,
+            'counter_unavailable' => $counter_unavailable,
+            'show_preview' => $show_preview,
+            'investigation' => $investigation,
+            'investigation_counters' => $investigation_counters,
+            'investigation_now' => now()->toDateTimeString(),
+            'investigation_hours' => CounterAccessStatistics::INVESTIGATION_HOURS,
+            'investigation_user_agent_limit' => CounterAccessStatistics::USER_AGENT_LIMIT,
+            'selected_counter_id' => $selected_counter_id,
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function startCounterInvestigation($request)
+    {
+        abort_unless($request->isMethod('POST'), 405);
+        $validated = $request->validate(['investigation_counter_id' => ['required', 'integer', 'min:1']]);
+        app(CounterAccessStatistics::class)->start((int)$validated['investigation_counter_id']);
+
+        return redirect('/manage/site/botSettings?investigation_counter_id=' . $validated['investigation_counter_id'] . '#counter-investigation')->with('flash_message', 'ブラウザ情報の計測を開始しました。')
+            ->withInput($request->only('bot_user_agent_keywords', 'bot_treat_empty_user_agent_as_bot'));
+    }
+
+    public function stopCounterInvestigation($request)
+    {
+        abort_unless($request->isMethod('POST'), 405);
+        $validated = $request->validate([
+            'investigation_counter_id' => ['required', 'integer', 'min:1'],
+            'investigation_run_id' => ['required', 'uuid'],
         ]);
+        $stopped = app(CounterAccessStatistics::class)->stop((int)$validated['investigation_counter_id'], $validated['investigation_run_id']);
+
+        return redirect('/manage/site/botSettings?investigation_counter_id=' . $validated['investigation_counter_id'] . '#counter-investigation')->with(
+            'flash_message',
+            $stopped ? 'ブラウザ情報の計測を停止しました。' : '対象の計測は終了しています。'
+        )->withInput($request->only('bot_user_agent_keywords', 'bot_treat_empty_user_agent_as_bot'));
     }
 
     /**
@@ -1473,7 +1554,20 @@ class SiteManage extends ManagePluginBase
     public function saveBotSettings($request)
     {
         abort_unless($request->isMethod('POST'), 405);
+        $settings = $this->validateBotSettings($request);
 
+        foreach ([
+            'bot_user_agent_keywords' => implode("\n", $settings['keywords']),
+            'bot_treat_empty_user_agent_as_bot' => $settings['empty_as_bot'] ? '1' : '0',
+        ] as $name => $value) {
+            Configs::updateOrCreate(['name' => $name], ['category' => 'general', 'value' => $value]);
+        }
+
+        return redirect('/manage/site/botSettings')->with('flash_message', '更新しました。');
+    }
+
+    private function validateBotSettings($request): array
+    {
         $bot_keywords = [];
         $validator_values = [
             'bot_user_agent_keywords' => [
@@ -1493,14 +1587,7 @@ class SiteManage extends ManagePluginBase
 
         $request->validate($validator_values, [], $validator_attributes);
 
-        foreach ([
-            'bot_user_agent_keywords' => implode("\n", $bot_keywords),
-            'bot_treat_empty_user_agent_as_bot' => $request->boolean('bot_treat_empty_user_agent_as_bot') ? '1' : '0',
-        ] as $name => $value) {
-            Configs::updateOrCreate(['name' => $name], ['category' => 'general', 'value' => $value]);
-        }
-
-        return redirect('/manage/site/botSettings')->with('flash_message', '更新しました。');
+        return ['keywords' => $bot_keywords, 'empty_as_bot' => $request->boolean('bot_treat_empty_user_agent_as_bot')];
     }
 
     /**

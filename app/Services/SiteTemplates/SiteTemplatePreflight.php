@@ -42,6 +42,8 @@ class SiteTemplatePreflight
         'conventions',
         'counter_counts',
         'counter_frames',
+        'counter_investigation_user_agents',
+        'counter_investigations',
         'counters',
         'databases',
         'databases_columns',

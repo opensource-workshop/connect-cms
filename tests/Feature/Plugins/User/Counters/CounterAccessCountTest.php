@@ -15,6 +15,7 @@ use App\Models\User\Counters\CounterCount;
 use App\Models\User\Counters\CounterFrame;
 use App\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
 use Tests\TestCase;
@@ -284,6 +285,209 @@ BLADE
         }
     }
 
+    /**
+     * 選んだカウンターで実際に加算した通常カウントだけを計測し、保存前に新たな除外件数を確認できる。
+     */
+    public function testInvestigatesAndPreviewsWithoutSavingBotSettings(): void
+    {
+        [$page, $frame, $counter] = $this->createCounter();
+        [$other_page, $other_frame, $other_counter] = $this->createCounter();
+        $site_admin = $this->createCounterManager('manage', 'admin_site');
+        $settings_url = '/manage/site/botSettings';
+        $selected_url = $settings_url . '?investigation_counter_id=' . $counter->id;
+        $other_selected_url = $settings_url . '?investigation_counter_id=' . $other_counter->id;
+        $redirect_url = $selected_url . '#counter-investigation';
+        $start_url = '/manage/site/startCounterInvestigation';
+        $stop_url = '/manage/site/stopCounterInvestigation';
+
+        $this->actingAs($site_admin)->get($start_url)->assertStatus(405);
+        $this->post($start_url, ['investigation_counter_id' => $counter->id])->assertRedirect($redirect_url);
+        $this->from($selected_url)->post($start_url, ['investigation_counter_id' => $counter->id])
+            ->assertSessionHasErrors('investigation_counter_id');
+        $run_id = DB::table('counter_investigations')->where('counter_id', $counter->id)->value('run_id');
+        $this->post($start_url, ['investigation_counter_id' => $other_counter->id])
+            ->assertRedirect($other_selected_url . '#counter-investigation');
+
+        $url = $this->countUrl($page, $frame);
+        $token = $this->readToken($page);
+        $user_agent = 'ExampleMonitor & <client>';
+        $this->postJson($url, ['count_token' => $token], ['User-Agent' => $user_agent])->assertOk();
+        $this->postJson($url, ['count_token' => $token], ['User-Agent' => 'Duplicate version'])->assertOk();
+        $token = $this->readTokenInNewSession($page);
+        $this->postJson($url, ['count_token' => $token], ['User-Agent' => 'Googlebot'])->assertOk();
+        $token = $this->readTokenInNewSession($page);
+        $this->postJson($url, ['count_token' => $token], ['User-Agent' => str_repeat('x', 513)])->assertOk();
+        $token = $this->readTokenInNewSession($page);
+        $this->postJson($url, ['count_token' => $token], ['User-Agent' => 'PreviouslyAllowed'])->assertOk();
+        $other_token = $this->readToken($other_page);
+        $this->postJson($this->countUrl($other_page, $other_frame), ['count_token' => $other_token], ['User-Agent' => 'Other counter'])->assertOk();
+        $this->assertDatabaseCount('counter_investigation_user_agents', 3);
+        $this->assertDatabaseHas('counter_investigation_user_agents', ['user_agent' => $user_agent, 'access_count' => 1]);
+        $this->assertDatabaseHas('counter_investigations', ['counter_id' => $counter->id, 'unavailable_count' => 1]);
+
+        Configs::updateOrCreate(['name' => 'bot_user_agent_keywords'], ['value' => 'PreviouslyAllowed']);
+        $this->post($selected_url, [
+            'bot_user_agent_keywords' => "examplemonitor\nPreviouslyAllowed",
+            'bot_treat_empty_user_agent_as_bot' => '1',
+        ])->assertOk()
+            ->assertSee('新たな除外対象は 1 件')->assertSee($user_agent)
+            ->assertSeeInOrder(['除外範囲の確認結果', 'サイト全体の bot 設定を更新'])
+            ->assertDontSee($user_agent, false)->assertDontSee('Other counter');
+        $this->assertDatabaseHas('configs', ['name' => 'bot_user_agent_keywords', 'value' => 'PreviouslyAllowed']);
+
+        $this->post($stop_url, ['investigation_counter_id' => $other_counter->id, 'investigation_run_id' => $run_id])
+            ->assertRedirect($other_selected_url . '#counter-investigation');
+        $this->post($stop_url, ['investigation_counter_id' => $counter->id, 'investigation_run_id' => $run_id])
+            ->assertRedirect($redirect_url);
+        $this->get($selected_url)->assertOk()->assertSee('計測終了')->assertSee($user_agent);
+        $this->get($other_selected_url)->assertOk()->assertSee('計測を停止')->assertSee('Other counter')
+            ->assertDontSee($user_agent);
+        $this->assertDatabaseHas('counter_investigation_user_agents', [
+            'counter_id' => $other_counter->id, 'user_agent' => 'Other counter',
+        ]);
+        $token = $this->readTokenInNewSession($page);
+        $this->postJson($url, ['count_token' => $token], ['User-Agent' => 'After stop'])->assertOk();
+        $this->assertDatabaseCount('counter_investigation_user_agents', 3);
+
+        $this->post($start_url, ['investigation_counter_id' => $counter->id])->assertRedirect($redirect_url);
+        $this->post($stop_url, ['investigation_counter_id' => $counter->id, 'investigation_run_id' => $run_id])
+            ->assertRedirect($redirect_url);
+        $this->get($selected_url)->assertOk()->assertSee('計測を停止')->assertDontSee($user_agent);
+        $this->assertDatabaseCount('counter_investigation_user_agents', 1);
+    }
+
+    /**
+     * カウンターを切り替えても入力が残り、削除されたカウンターの確認時に別の計測結果が表示されない。
+     */
+    public function testKeepsBotSettingsDraftWhenSwitchingOrLosingTheSelectedCounter(): void
+    {
+        [, , $counter] = $this->createCounter();
+        [, , $other_counter] = $this->createCounter();
+        $settings_url = '/manage/site/botSettings';
+        $this->actingAs($this->createCounterManager('manage', 'admin_site'))
+            ->post('/manage/site/startCounterInvestigation', ['investigation_counter_id' => $other_counter->id])
+            ->assertRedirect();
+
+        $draft = [
+            'bot_user_agent_keywords' => str_repeat('X', 101),
+            'bot_treat_empty_user_agent_as_bot' => '0',
+        ];
+        $this->post($settings_url . '?switch_counter=1', $draft + [
+            'selected_investigation_counter_id' => $other_counter->id,
+        ])->assertOk()->assertSee($draft['bot_user_agent_keywords'])
+            ->assertSee('value="' . $other_counter->id . '" selected', false)
+            ->assertSee('計測を停止')
+            ->assertDontSee('除外範囲の確認結果');
+
+        $counter->delete();
+        $draft['bot_user_agent_keywords'] = 'ManualEntry';
+        $this->post($settings_url . '?investigation_counter_id=' . $counter->id, $draft)
+            ->assertOk()->assertSee($draft['bot_user_agent_keywords'])
+            ->assertSee('指定されたカウンターを表示できません')
+            ->assertDontSee('value="' . $other_counter->id . '" selected', false)
+            ->assertDontSee('除外範囲の確認結果')
+            ->assertDontSee('value="1" class="custom-control-input" checked', false);
+    }
+
+    /**
+     * 頻出する共通製品名と除外済みのアクセスを省き、全計測行から候補を編集欄へ追加できる。
+     */
+    public function testOffersKeywordCandidatesWithoutSavingThem(): void
+    {
+        [, , $counter] = $this->createCounter();
+        $settings_url = '/manage/site/botSettings?investigation_counter_id=' . $counter->id;
+        $this->actingAs($this->createCounterManager('manage', 'admin_site'))
+            ->post('/manage/site/startCounterInvestigation', ['investigation_counter_id' => $counter->id])
+            ->assertRedirect();
+
+        $agents = [
+            'Mozilla/5.0 (compatible; SampleMonitor/1.0)' => 7,
+            'Mozilla/5.0 (compatible; samplemonitor/2.0)' => 5,
+            'Mozilla/5.0 (compatible; SampleMonitor)' => 3,
+            'Mozilla/5.0 (compatible; SampleMonitor/3.0 KnownClient/1.0)' => 9,
+        ];
+        foreach (range(100, 120) as $version) {
+            $agents["Mozilla/5.0 Chrome/$version.0 Safari/537.36"] = 100;
+        }
+        foreach ($agents as $agent => $count) {
+            DB::table('counter_investigation_user_agents')->insert([
+                'counter_id' => $counter->id, 'fingerprint' => hash('sha256', $agent),
+                'user_agent' => $agent, 'access_count' => $count,
+            ]);
+        }
+        Configs::updateOrCreate(['name' => 'bot_user_agent_keywords'], ['value' => 'KnownClient']);
+
+        $response = $this->get($settings_url)->assertOk()->assertSee('追加キーワードの候補')
+            ->assertSee('value="SampleMonitor"', false)->assertDontSee('value="Chrome"', false)
+            ->assertDontSee('value="KnownClient"', false);
+        $this->assertMatchesRegularExpression('~<code>SampleMonitor</code></th>\s*<td class="text-right">15</td>~', $response->getContent());
+
+        $draft = [
+            'bot_user_agent_keywords' => 'ManualEntry',
+            'bot_treat_empty_user_agent_as_bot' => '0',
+            'candidate_keyword' => 'SampleMonitor',
+        ];
+        $this->post($settings_url, $draft)->assertOk()
+            ->assertSee("ManualEntry\nSampleMonitor")
+            ->assertSeeInOrder(['カウンターのブラウザ情報を計測', 'bot の判定ルール', '追加キーワードの候補',
+                '追加 bot キーワード', '除外範囲の確認', 'サイト全体の bot 設定を更新'])
+            ->assertDontSee('除外範囲の確認結果');
+        $this->assertDatabaseHas('configs', ['name' => 'bot_user_agent_keywords', 'value' => 'KnownClient']);
+
+        $draft['candidate_keyword'] = 'Chrome';
+        $this->from($settings_url)->post($settings_url, $draft)->assertSessionHasErrors('bot_user_agent_keywords');
+    }
+
+    /**
+     * 計測とプレビューはサイト管理者だけが利用でき、終了した結果は次の計測開始まで確認できる。
+     */
+    public function testRestrictsInvestigationActionsAndKeepsResultsAfterCollectionEnds(): void
+    {
+        [$page, $frame, $counter] = $this->createCounter();
+        $settings_url = '/manage/site/botSettings';
+        $start_url = '/manage/site/startCounterInvestigation';
+        $stop_url = '/manage/site/stopCounterInvestigation';
+        $arranger = $this->createCounterManager('base', 'role_arrangement');
+
+        $this->actingAs($arranger)->get($settings_url)->assertForbidden();
+        $this->post($settings_url, ['bot_user_agent_keywords' => 'ExampleMonitor'])->assertForbidden();
+        $this->post($start_url, ['investigation_counter_id' => $counter->id])->assertForbidden();
+        $this->post($stop_url, ['investigation_run_id' => (string)Str::uuid()])->assertForbidden();
+
+        $this->actingAs($this->createCounterManager('manage', 'admin_site'))
+            ->post($start_url, ['investigation_counter_id' => $counter->id])->assertRedirect();
+        $url = $this->countUrl($page, $frame);
+        $token = $this->readToken($page);
+        $this->postJson($url, ['count_token' => $token], ['User-Agent' => 'Retained Client'])->assertOk();
+
+        $this->travel(24)->hours();
+        $token = $this->readTokenInNewSession($page);
+        $this->postJson($url, ['count_token' => $token], ['User-Agent' => 'Expired Client'])->assertOk();
+        $this->get($settings_url)->assertOk()->assertSee('計測終了')->assertSee('Retained Client')->assertDontSee('Expired Client');
+        $this->assertDatabaseCount('counter_investigation_user_agents', 1);
+
+        $this->travel(30)->days();
+        $this->get($settings_url)->assertOk()->assertSee('Retained Client');
+        $token = $this->readTokenInNewSession($page);
+        $this->postJson($url, ['count_token' => $token], ['User-Agent' => 'Later Client'])->assertOk();
+        $this->assertDatabaseCount('counter_counts', 3);
+        $this->assertDatabaseCount('counter_investigation_user_agents', 1);
+
+        $this->post($start_url, ['investigation_counter_id' => $counter->id])->assertRedirect();
+        $this->assertDatabaseCount('counter_investigation_user_agents', 0);
+    }
+
+    /** カウンター一覧またはサイト管理を利用する権限を用意する。 */
+    private function createCounterManager(string $target, string $role): User
+    {
+        $user = User::factory()->create();
+        UsersRoles::factory()->create([
+            'users_id' => $user->id, 'target' => $target, 'role_name' => $role, 'role_value' => 1,
+        ]);
+
+        return $user;
+    }
+
     private function createCounter(bool $with_frame_settings = true): array
     {
         $page = Page::factory()->create();
@@ -313,6 +517,16 @@ BLADE
         $this->withCredentials()->withCookie(config('session.cookie'), app('session')->driver()->getId());
 
         return $matches[1][0];
+    }
+
+    /** 別の閲覧セッションを開き、そのセッションに対応する集計トークンを取得する。 */
+    private function readTokenInNewSession(Page $page): string
+    {
+        $this->flushSession();
+        $this->app['session']->regenerate();
+        $this->withCookie(config('session.cookie'), app('session')->driver()->getId());
+
+        return $this->readToken($page);
     }
 
     private function countUrl(Page $page, Frame $frame): string

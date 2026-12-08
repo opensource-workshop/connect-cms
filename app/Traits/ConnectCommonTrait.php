@@ -174,8 +174,8 @@ trait ConnectCommonTrait
             }
         }
 
-        // 指定されたプラグインファイルの読み込み
-        require $file_path;
+        // 同じプロセスで管理プラグインを再度呼び出すときも、クラス定義は一度だけ読み込む。
+        require_once $file_path;
 
         $plugin_instance = new $class_name;
         return $plugin_instance;
