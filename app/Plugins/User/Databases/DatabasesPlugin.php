@@ -21,6 +21,7 @@ use App\Models\Common\BucketsRoles;
 use App\Models\Common\Frame;
 use App\Models\Common\Like;
 use App\Models\Common\LikeUser;
+use App\Models\Common\Page;
 use App\Models\Common\Uploads;
 use App\Models\User\Databases\Databases;
 use App\Models\User\Databases\DatabasesColumns;
@@ -45,6 +46,7 @@ use App\Utilities\Csv\CsvUtils;
 use App\Utilities\Zip\UnzipUtils;
 use App\Utilities\String\StringUtils;
 
+use App\Enums\AreaType;
 use App\Enums\Bs4TextColor;
 use App\Enums\CsvCharacterCode;
 use App\Enums\DatabaseColumnType;
@@ -199,6 +201,69 @@ class DatabasesPlugin extends UserPluginBase
         $this->post = $databases_inputs_query->firstOrNew(['databases_inputs.id' => $id]);
 
         return $this->post;
+    }
+
+    /**
+     * 添付ファイルの配信を、紐づくレコードの閲覧権限で制御する。
+     */
+    public static function canDownloadAttachment($request, Uploads $upload, ?Page $page, ?Collection $page_tree): array
+    {
+        $denied = [false, '対象ファイルに対する権限なし'];
+
+        // 投稿に紐づく前の一時ファイルは UploadController で所有者を確認する。
+        if ($upload->temporary_flag == 1) {
+            return [true, 'OK'];
+        }
+
+        if (!$page) {
+            return $denied;
+        }
+
+        $page_tree = $page->getPageTreeByGoingBackParent(clone $page_tree);
+
+        $records = DatabasesInputs::query()
+            ->join('databases_input_cols', 'databases_input_cols.databases_inputs_id', '=', 'databases_inputs.id')
+            ->join('databases_columns', function ($join) {
+                $join->on('databases_columns.id', '=', 'databases_input_cols.databases_columns_id')
+                    ->on('databases_columns.databases_id', '=', 'databases_inputs.databases_id');
+            })
+            ->join('databases', 'databases.id', '=', 'databases_inputs.databases_id')
+            ->whereIn('databases_columns.column_type', [DatabaseColumnType::file, DatabaseColumnType::image, DatabaseColumnType::video])
+            ->where('databases_input_cols.value', (string) $upload->id);
+
+        $frames = Frame::where('plugin_name', 'databases')
+            ->whereIn('bucket_id', (clone $records)->select('databases.bucket_id'))
+            ->where(function ($query) use ($page, $page_tree) {
+                $query->where('page_id', $page->id)
+                    ->orWhere(function ($query) use ($page_tree) {
+                        $query->whereIn('page_id', $page_tree->pluck('id'))
+                            ->where('area_id', '!=', AreaType::main);
+                    });
+            })
+            ->get();
+
+        // 配信URLにページIDはないため、アップロード元ページの権限を使う。
+        $original_page = $request->attributes->get('page');
+        $original_page_tree = $request->attributes->get('page_tree');
+        $request->attributes->set('page', $page);
+        $request->attributes->set('page_tree', $page_tree);
+
+        try {
+            $plugin = new self();
+            foreach ($frames as $frame) {
+                $plugin->frame = $frame;
+                $plugin->buckets = $plugin->getBuckets($frame->id);
+                $frame_records = (clone $records)->where('databases.bucket_id', $frame->bucket_id);
+                if ($plugin->buckets && $plugin->appendDatabaseVisibility($frame_records)->exists()) {
+                    return [true, 'OK'];
+                }
+            }
+
+            return $denied;
+        } finally {
+            $request->attributes->set('page', $original_page);
+            $request->attributes->set('page_tree', $original_page_tree);
+        }
     }
 
     /* private関数 */
@@ -1633,6 +1698,7 @@ class DatabasesPlugin extends UserPluginBase
                         'plugin_name'          => 'databases',
                         'page_id'              => $page_id,
                         'temporary_flag'       => 1,
+                        'check_method'         => 'canDownloadAttachment',
                         'created_id'           => Auth::user()->id,
                     ]);
 
@@ -3632,6 +3698,7 @@ class DatabasesPlugin extends UserPluginBase
                     'plugin_name'          => 'databases',
                     'page_id'              => $page_id,
                     'temporary_flag'       => 1,
+                    'check_method'         => 'canDownloadAttachment',
                     'created_id'           => Auth::user()->id,
                 ]);
                 // Log::debug(var_export($filesystem->mimeType($unzip_uploads_full_path), true));
