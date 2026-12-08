@@ -7,11 +7,17 @@
             <p class="mb-0">カウンターごとに同時に計測できます。同じカウンターで新しい計測を開始すると、そのカウンターの前回の結果が削除されます。</p>
         </div>
 
+        @if ($counter_unavailable)
+            <p class="alert alert-warning" role="alert">指定されたカウンターを表示できません。計測対象を選び直してください。</p>
+        @endif
         @if ($investigation_counters->isNotEmpty())
             <div class="mb-3">
                 <div class="form-group">
                     <label for="investigation_counter_id">計測対象のカウンター</label>
                     <select class="form-control" id="investigation_counter_id" name="investigation_counter_id" form="bot-settings-form">
+                        @if ($selected_counter_id === null)
+                            <option value="" selected disabled>カウンターを選択してください</option>
+                        @endif
                         @foreach ($investigation_counters as $investigation_counter)
                             <option value="{{ $investigation_counter->id }}" {{ $selected_counter_id === $investigation_counter->id ? 'selected' : '' }}>
                                 {{ $investigation_counter->name }}（{{ !$investigation_counter->ends_at ? '未計測' : ($investigation_counter->ends_at > $investigation_now ? '計測中' : '計測終了') }}）
@@ -94,14 +100,14 @@
                 <input type="hidden" name="investigation_run_id" value="{{ $investigation['state']->run_id }}">
                 <button type="submit" class="btn btn-secondary">計測を停止</button>
             </form>
-        @elseif ($investigation_counters->isNotEmpty())
+        @elseif ($selected_counter_id !== null)
             <p>選択したカウンターの通常カウントを開始後{{ $investigation_hours }}時間、最大{{ $investigation_user_agent_limit }}種類のブラウザ情報を計測します。結果は次の計測を開始するまで確認できます。</p>
             <form action="{{ url('/manage/site/startCounterInvestigation') }}" method="POST">
                 @csrf
                 <input type="hidden" name="investigation_counter_id" value="{{ $selected_counter_id }}">
                 <button type="submit" class="btn btn-primary">計測を開始</button>
             </form>
-        @else
+        @elseif ($investigation_counters->isEmpty())
             <p class="mb-0">計測できるカウンターがありません。</p>
         @endif
     </div>

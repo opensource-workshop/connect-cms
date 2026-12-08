@@ -356,10 +356,11 @@ BLADE
     }
 
     /**
-     * カウンターを切り替えても編集中の設定が残る。
+     * カウンターを切り替えても入力が残り、削除されたカウンターの確認時に別の計測結果が表示されない。
      */
-    public function testKeepsBotSettingsDraftWhenSwitchingTheSelectedCounter(): void
+    public function testKeepsBotSettingsDraftWhenSwitchingOrLosingTheSelectedCounter(): void
     {
+        [, , $counter] = $this->createCounter();
         [, , $other_counter] = $this->createCounter();
         $settings_url = '/manage/site/botSettings';
         $this->actingAs($this->createCounterManager('manage', 'admin_site'))
@@ -377,6 +378,15 @@ BLADE
             ->assertSee('value="' . $other_counter->id . '" selected', false)
             ->assertSee('計測を停止')
             ->assertDontSee('除外範囲の確認結果');
+
+        $counter->delete();
+        $draft['bot_user_agent_keywords'] = 'ManualEntry';
+        $this->post($settings_url . '?investigation_counter_id=' . $counter->id, $draft)
+            ->assertOk()->assertSee($draft['bot_user_agent_keywords'])
+            ->assertSee('指定されたカウンターを表示できません')
+            ->assertDontSee('value="' . $other_counter->id . '" selected', false)
+            ->assertDontSee('除外範囲の確認結果')
+            ->assertDontSee('value="1" class="custom-control-input" checked', false);
     }
 
     /**

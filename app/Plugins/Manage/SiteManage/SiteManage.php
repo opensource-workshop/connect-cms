@@ -1479,11 +1479,10 @@ class SiteManage extends ManagePluginBase
             ? $investigation_counters->first(function ($counter) use ($requested_id) {
                 return (is_string($requested_id) || is_int($requested_id)) && (string)$counter->id === (string)$requested_id;
             })
-            : null;
-        $selected_counter = $selected_counter ?? $investigation_counters->firstWhere('ends_at', '!=', null)
-            ?? $investigation_counters->first();
+            : ($investigation_counters->firstWhere('ends_at', '!=', null) ?? $investigation_counters->first());
         $selected_counter_id = $selected_counter->id ?? null;
-        $keep_draft = $switch_counter;
+        $counter_unavailable = $has_requested_id && $selected_counter_id === null;
+        $keep_draft = $request->isMethod('POST') && ($switch_counter || $counter_unavailable);
         $draft_keywords = $keep_draft ? $request->input('bot_user_agent_keywords') : null;
         $proposed = $request->isMethod('POST') && !$keep_draft ? $this->validateBotSettings($request) : null;
         $append_candidate = $proposed !== null && $request->has('candidate_keyword');
@@ -1513,6 +1512,7 @@ class SiteManage extends ManagePluginBase
             'proposed' => $proposed,
             'draft_keywords' => $keep_draft ? (is_string($draft_keywords) ? $draft_keywords : '') : null,
             'draft_empty_as_bot' => $keep_draft ? $request->boolean('bot_treat_empty_user_agent_as_bot') : null,
+            'counter_unavailable' => $counter_unavailable,
             'show_preview' => $show_preview,
             'investigation' => $investigation,
             'investigation_counters' => $investigation_counters,
