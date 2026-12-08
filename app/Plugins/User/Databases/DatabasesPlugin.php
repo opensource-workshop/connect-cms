@@ -2,6 +2,7 @@
 
 namespace App\Plugins\User\Databases;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
@@ -206,7 +207,7 @@ class DatabasesPlugin extends UserPluginBase
     /**
      * 添付ファイルの配信を、紐づくレコードの閲覧権限で制御する。
      */
-    public static function canDownloadAttachment($request, Uploads $upload, ?Page $page, ?Collection $page_tree): array
+    public static function canDownloadAttachment($request, Uploads $upload, ?Page $upload_page, ?Collection $upload_page_tree): array
     {
         $denied = [false, '対象ファイルに対する権限なし'];
 
@@ -215,13 +216,28 @@ class DatabasesPlugin extends UserPluginBase
             return [true, 'OK'];
         }
 
-        if (!$page) {
+        if (!$upload_page) {
             return $denied;
         }
 
-        $page_tree = $page->getPageTreeByGoingBackParent(clone $page_tree);
+        $plugin = new self();
+        $records = $plugin->queryAttachmentRecords($upload);
+        $upload_page_tree = $upload_page->getPageTreeByGoingBackParent($upload_page_tree);
+        $frames_by_page = $plugin->getAttachmentFramesByPage($records, $upload_page, $upload_page_tree);
 
-        $records = DatabasesInputs::query()
+        return $plugin->hasViewableAttachmentRecord($request, $records, $frames_by_page, $upload_page, $upload_page_tree)
+            ? [true, 'OK']
+            : $denied;
+    }
+
+    /* private関数 */
+
+    /**
+     * 添付IDを参照するレコードを取得するクエリを組み立てる。
+     */
+    private function queryAttachmentRecords(Uploads $upload): Builder
+    {
+        return DatabasesInputs::query()
             ->join('databases_input_cols', 'databases_input_cols.databases_inputs_id', '=', 'databases_inputs.id')
             ->join('databases_columns', function ($join) {
                 $join->on('databases_columns.id', '=', 'databases_input_cols.databases_columns_id')
@@ -230,43 +246,98 @@ class DatabasesPlugin extends UserPluginBase
             ->join('databases', 'databases.id', '=', 'databases_inputs.databases_id')
             ->whereIn('databases_columns.column_type', [DatabaseColumnType::file, DatabaseColumnType::image, DatabaseColumnType::video])
             ->where('databases_input_cols.value', (string) $upload->id);
+    }
 
-        $frames = Frame::where('plugin_name', 'databases')
+    /**
+     * 対象データベースの配置先フレームをページごとにまとめる。
+     */
+    private function getAttachmentFramesByPage(Builder $records, Page $upload_page, Collection $upload_page_tree): Collection
+    {
+        $frames_by_page = Frame::with('page')
+            ->where('plugin_name', 'databases')
             ->whereIn('bucket_id', (clone $records)->select('databases.bucket_id'))
-            ->where(function ($query) use ($page, $page_tree) {
-                $query->where('page_id', $page->id)
-                    ->orWhere(function ($query) use ($page_tree) {
-                        $query->whereIn('page_id', $page_tree->pluck('id'))
-                            ->where('area_id', '!=', AreaType::main);
-                    });
-            })
-            ->get();
+            ->get()
+            ->toBase()
+            ->groupBy('page_id');
 
-        // 配信URLにページIDはないため、アップロード元ページの権限を使う。
+        // 共通エリアの添付は、アップロードしたページでの表示文脈も引き続き使う。
+        $inherited_frames = $frames_by_page->only($upload_page_tree->pluck('id')->all())
+            ->collapse()
+            ->filter(function ($frame) use ($upload_page) {
+                return $frame->page_id != $upload_page->id && $frame->area_id != AreaType::main;
+            });
+        $frames_by_page->put($upload_page->id, $frames_by_page->get($upload_page->id, collect())->concat($inherited_frames));
+
+        return $frames_by_page;
+    }
+
+    /**
+     * 閲覧できる配置先で、添付先レコードの公開状態と編集権限を確認する。
+     */
+    private function hasViewableAttachmentRecord(
+        $request,
+        Builder $records,
+        Collection $frames_by_page,
+        Page $upload_page,
+        Collection $upload_page_tree
+    ): bool {
         $original_page = $request->attributes->get('page');
         $original_page_tree = $request->attributes->get('page_tree');
-        $request->attributes->set('page', $page);
-        $request->attributes->set('page_tree', $page_tree);
 
         try {
-            $plugin = new self();
-            foreach ($frames as $frame) {
-                $plugin->frame = $frame;
-                $plugin->buckets = $plugin->getBuckets($frame->id);
-                $frame_records = (clone $records)->where('databases.bucket_id', $frame->bucket_id);
-                if ($plugin->buckets && $plugin->appendDatabaseVisibility($frame_records)->exists()) {
-                    return [true, 'OK'];
+            foreach ($frames_by_page as $page_id => $frames) {
+                if ($upload_page->id == $page_id) {
+                    // アップロード元ページの閲覧権限は UploadController で確認済み。
+                    $page = $upload_page;
+                    $page_tree = $upload_page_tree;
+                } else {
+                    $page = $frames->first()->page;
+                    $page_tree = $this->getViewableAttachmentPageTree($request, $page);
+                    if (!$page_tree) {
+                        continue;
+                    }
+                }
+
+                $request->attributes->set('page', $page);
+                $request->attributes->set('page_tree', $page_tree);
+
+                foreach ($frames as $frame) {
+                    if (!$frame->isVisible($page, Auth::user()) || $frame->isInvisiblePrivateFrame()) {
+                        continue;
+                    }
+
+                    $this->frame = $frame;
+                    $this->buckets = $this->getBuckets($frame->id);
+                    $frame_records = (clone $records)->where('databases.bucket_id', $frame->bucket_id);
+                    if ($this->buckets && $this->appendDatabaseVisibility($frame_records)->exists()) {
+                        return true;
+                    }
                 }
             }
 
-            return $denied;
+            return false;
         } finally {
             $request->attributes->set('page', $original_page);
             $request->attributes->set('page_tree', $original_page_tree);
         }
     }
 
-    /* private関数 */
+    /**
+     * 配置先ページを閲覧できる場合に、権限判定に使うページツリーを返す。
+     */
+    private function getViewableAttachmentPageTree($request, ?Page $page): ?Collection
+    {
+        if (!$page) {
+            return null;
+        }
+
+        $page_tree = Page::reversed()->ancestorsAndSelf($page->id);
+        if (!$page->isVisibleAncestorsAndSelf($page_tree) || $page->isRequestPassword($request, clone $page_tree)) {
+            return null;
+        }
+
+        return $page->getPageTreeByGoingBackParent($page_tree);
+    }
 
     /**
      * 公開終了後のレコードは、このデータベースで編集できる範囲に絞る。

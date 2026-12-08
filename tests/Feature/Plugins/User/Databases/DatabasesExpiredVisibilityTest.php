@@ -101,6 +101,33 @@ class DatabasesExpiredVisibilityTest extends TestCase
         $this->assertAttachmentResponse($other_file, false);
         $this->get("/file/{$temporary_file->id}")->assertNotFound();
 
+        // 元のフレームが紐づけを解除しても、別ページで公開中の添付を取得できる。
+        [$other_page, $other_frame] = $this->createPluginFrame('databases');
+        $other_frame->update(['bucket_id' => $bucket->id]);
+        DatabasesFrames::create([
+            'databases_id' => $database->id,
+            'frames_id' => $other_frame->id,
+            'view_count' => 10,
+            'default_hide' => 0,
+            'use_filter_flag' => 0,
+        ]);
+        $frame->update(['bucket_id' => null]);
+
+        $this->get($other_page->permanent_link)->assertOk()->assertSee('公開期間内のレコード');
+        $this->assertAttachmentResponse($published_file, true);
+        $this->assertAttachmentResponse($other_file, false);
+
+        // 別ページでレコードを閲覧できても、アップロード元ページの閲覧制限は添付に適用される。
+        $page->update(['membership_flag' => 2]);
+        $this->get($other_page->permanent_link)->assertOk()->assertSee('公開期間内のレコード');
+        $this->assertAttachmentResponse($published_file, false);
+        $page->update(['membership_flag' => 0]);
+
+        // 唯一の配置先がログイン必須になれば、ゲストは公開期間内の添付も取得できない。
+        $other_page->update(['membership_flag' => 2]);
+        $this->assertAttachmentResponse($published_file, false);
+        $frame->update(['bucket_id' => $bucket->id]);
+
         $list_url = $page->permanent_link;
         $detail_url = "/plugin/databases/detail/{$page->id}/{$frame->id}";
 
