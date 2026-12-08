@@ -8,10 +8,10 @@
         </div>
 
         @if ($investigation_counters->isNotEmpty())
-            <form action="{{ url('/manage/site/botSettings') }}#counter-investigation" method="GET" class="mb-3">
+            <div class="mb-3">
                 <div class="form-group">
                     <label for="investigation_counter_id">計測対象のカウンター</label>
-                    <select class="form-control" id="investigation_counter_id" name="investigation_counter_id">
+                    <select class="form-control" id="investigation_counter_id" name="investigation_counter_id" form="bot-settings-form">
                         @foreach ($investigation_counters as $investigation_counter)
                             <option value="{{ $investigation_counter->id }}" {{ $selected_counter_id === $investigation_counter->id ? 'selected' : '' }}>
                                 {{ $investigation_counter->name }}（{{ !$investigation_counter->ends_at ? '未計測' : ($investigation_counter->ends_at > $investigation_now ? '計測中' : '計測終了') }}）
@@ -19,8 +19,9 @@
                         @endforeach
                     </select>
                 </div>
-                <button type="submit" class="btn btn-secondary">選択したカウンターを表示</button>
-            </form>
+                <button type="submit" class="btn btn-secondary" form="bot-settings-form" name="switch_counter" value="1"
+                    formaction="{{ url('/manage/site/botSettings') }}#counter-investigation">選択したカウンターを表示</button>
+            </div>
             @include('plugins.common.errors_inline', ['name' => 'investigation_counter_id'])
         @endif
 

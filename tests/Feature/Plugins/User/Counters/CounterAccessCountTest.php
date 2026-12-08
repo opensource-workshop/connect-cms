@@ -356,6 +356,30 @@ BLADE
     }
 
     /**
+     * カウンターを切り替えても編集中の設定が残る。
+     */
+    public function testKeepsBotSettingsDraftWhenSwitchingTheSelectedCounter(): void
+    {
+        [, , $other_counter] = $this->createCounter();
+        $settings_url = '/manage/site/botSettings';
+        $this->actingAs($this->createCounterManager('manage', 'admin_site'))
+            ->post('/manage/site/startCounterInvestigation', ['investigation_counter_id' => $other_counter->id])
+            ->assertRedirect();
+
+        $draft = [
+            'bot_user_agent_keywords' => str_repeat('X', 101),
+            'bot_treat_empty_user_agent_as_bot' => '0',
+        ];
+        $this->post($settings_url, $draft + [
+            'switch_counter' => '1',
+            'investigation_counter_id' => $other_counter->id,
+        ])->assertOk()->assertSee($draft['bot_user_agent_keywords'])
+            ->assertSee('value="' . $other_counter->id . '" selected', false)
+            ->assertSee('計測を停止')
+            ->assertDontSee('除外範囲の確認結果');
+    }
+
+    /**
      * 頻出する共通製品名と除外済みのアクセスを省き、全計測行から候補を編集欄へ追加できる。
      */
     public function testOffersKeywordCandidatesWithoutSavingThem(): void

@@ -1464,7 +1464,6 @@ class SiteManage extends ManagePluginBase
         $standard_bot_keywords = BotDetector::STANDARD_KEYWORDS;
         natcasesort($standard_bot_keywords);
         $configs = Configs::get();
-        $proposed = $request->isMethod('POST') ? $this->validateBotSettings($request) : null;
         $saved = [
             'keywords' => BotDetector::normalizeKeywords((string)Configs::getConfigsValue($configs, 'bot_user_agent_keywords', '')),
             'empty_as_bot' => (string)Configs::getConfigsValue($configs, 'bot_treat_empty_user_agent_as_bot', '1') === '1',
@@ -1473,11 +1472,20 @@ class SiteManage extends ManagePluginBase
             ->leftJoin('counter_investigations', 'counter_investigations.counter_id', '=', 'counters.id')
             ->orderBy('counters.name')->orderBy('counters.id')
             ->get(['counters.id', 'counters.name', 'counter_investigations.ends_at']);
-        $requested_id = $request->query('investigation_counter_id');
-        $selected_counter = is_string($requested_id) ? $investigation_counters->firstWhere('id', $requested_id) : null;
+        $switch_counter = $request->isMethod('POST') && $request->has('switch_counter');
+        $requested_id = $switch_counter ? $request->input('investigation_counter_id') : $request->query('investigation_counter_id');
+        $has_requested_id = $switch_counter || $request->query->has('investigation_counter_id');
+        $selected_counter = $has_requested_id
+            ? $investigation_counters->first(function ($counter) use ($requested_id) {
+                return (is_string($requested_id) || is_int($requested_id)) && (string)$counter->id === (string)$requested_id;
+            })
+            : null;
         $selected_counter = $selected_counter ?? $investigation_counters->firstWhere('ends_at', '!=', null)
             ?? $investigation_counters->first();
         $selected_counter_id = $selected_counter->id ?? null;
+        $keep_draft = $switch_counter;
+        $draft_keywords = $keep_draft ? $request->input('bot_user_agent_keywords') : null;
+        $proposed = $request->isMethod('POST') && !$keep_draft ? $this->validateBotSettings($request) : null;
         $append_candidate = $proposed !== null && $request->has('candidate_keyword');
         $show_preview = $proposed !== null && !$append_candidate;
         $investigation = $selected_counter_id === null ? null
@@ -1503,6 +1511,8 @@ class SiteManage extends ManagePluginBase
             'configs' => $configs,
             'standard_bot_keywords' => $standard_bot_keywords,
             'proposed' => $proposed,
+            'draft_keywords' => $keep_draft ? (is_string($draft_keywords) ? $draft_keywords : '') : null,
+            'draft_empty_as_bot' => $keep_draft ? $request->boolean('bot_treat_empty_user_agent_as_bot') : null,
             'show_preview' => $show_preview,
             'investigation' => $investigation,
             'investigation_counters' => $investigation_counters,

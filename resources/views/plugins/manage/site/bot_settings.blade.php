@@ -42,7 +42,7 @@
 
                     <div class="form-group">
                         <label for="bot_user_agent_keywords" class="col-form-label">追加 bot キーワード</label>
-                        @php($bot_keywords = $proposed === null ? Configs::getConfigsValueAndOld($configs, 'bot_user_agent_keywords', '') : implode("\n", $proposed['keywords']))
+                        @php($bot_keywords = $draft_keywords ?? ($proposed === null ? Configs::getConfigsValueAndOld($configs, 'bot_user_agent_keywords', '') : implode("\n", $proposed['keywords'])))
                         <textarea id="bot_user_agent_keywords" name="bot_user_agent_keywords" class="form-control @error('bot_user_agent_keywords') border-danger @enderror" rows="4" aria-describedby="bot_keywords_help">{{ is_string($bot_keywords) ? $bot_keywords : '' }}</textarea>
                         <small id="bot_keywords_help" class="form-text text-muted">1行に1件ずつ、最大50件、1件100文字以内で入力します。</small>
                         @include('plugins.common.errors_inline', ['name' => 'bot_user_agent_keywords'])
@@ -81,7 +81,7 @@
                     <div class="form-group">
                         <input type="hidden" name="bot_treat_empty_user_agent_as_bot" value="0">
                         <div class="custom-control custom-checkbox">
-                            @php($empty_as_bot = $proposed['empty_as_bot'] ?? ((string)Configs::getConfigsValueAndOld($configs, 'bot_treat_empty_user_agent_as_bot', '1') === '1'))
+                            @php($empty_as_bot = $draft_empty_as_bot ?? $proposed['empty_as_bot'] ?? ((string)Configs::getConfigsValueAndOld($configs, 'bot_treat_empty_user_agent_as_bot', '1') === '1'))
                             <input type="checkbox" id="bot_treat_empty_user_agent_as_bot" name="bot_treat_empty_user_agent_as_bot" value="1" class="custom-control-input" {{ $empty_as_bot ? 'checked' : '' }}>
                             <label class="custom-control-label" for="bot_treat_empty_user_agent_as_bot">ブラウザ情報がないアクセスを bot として扱う</label>
                         </div>
