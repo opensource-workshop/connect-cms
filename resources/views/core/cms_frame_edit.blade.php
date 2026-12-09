@@ -126,7 +126,7 @@
                     </div>
                 @endif
                 @if ($frame->plugin_name == 'menus')
-                    <small class="text-muted">※ 「タブ」「ドロップダウン」「マウスオーバードロップダウン」系テンプレートは、スマートフォンでは表示されません。</small>
+                    <small class="text-muted">※ ［スマホ非表示］は、スマートフォンなどの狭い画面では表示されません。</small>
                 @endif
             </div>
         </div>
