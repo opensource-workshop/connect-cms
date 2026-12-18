@@ -4030,34 +4030,11 @@ class DatabasesPlugin extends UserPluginBase
                         continue;
                     }
 
-                    // ファイルタイプ
-                    if (DatabasesColumns::isFileColumnType($databases_columns[$col]->column_type)) {
-                        if ($file_extension == 'csv') {
-                            if (empty($databases_inputs_id)) {
-                                // 登録: ファイルなしは既に$csv_columnにnullをセット済みのため、何もしない.（nullだとno_image画像が表示される）
-                                // $csv_column = null;
-                            } else {
-                                // 更新
-                                // 空(null)は、データを消さずに残してあるため、continue で何も処理させない
-                                continue;
-                            }
-                        } elseif ($file_extension == 'zip') {
-                            if (empty($databases_inputs_id)) {
-                                // 登録: ファイルなしは既に$csv_columnにnullをセット済みのため、何もしない.（nullだとno_image画像が表示される）
-                                // $csv_column = null;
-                            } else {
-                                // 更新
-                                if (empty($csv_column)) {
-                                    // 空(null)は、データを消さずに残してあるため、continue で何も処理させない
-                                    continue;
-                                } else {
-                                    // データありは、新しいアップロードIDが格納されているため、そのまま登録させる。
-                                    // uploads テーブルの一時フラグを更新
-                                    // $uploads_count = Uploads::where('id', $value)->update(['temporary_flag' => 0]);
-                                    $uploads_count = Uploads::where('id', $csv_column)->update(['temporary_flag' => 0]);
-                                }
-                            }
-                        }
+                    $is_file_column = DatabasesColumns::isFileColumnType($databases_columns[$col]->column_type);
+                    if ($is_file_column && !empty($databases_inputs_id)
+                        && ($file_extension == 'csv' || ($file_extension == 'zip' && empty($csv_column)))) {
+                        // 更新時に新しい添付がなければ、既存の添付を残す。
+                        continue;
                     }
 
                     // change: データ登録フラグ（data_save_flag）は、フォームの名残で残っているだけのため、フラグ見ないようする
@@ -4068,7 +4045,15 @@ class DatabasesPlugin extends UserPluginBase
                     $databases_input_cols->databases_columns_id = $databases_columns[$col]['id'];
                     // $databases_input_cols->value = $value;
                     $databases_input_cols->value = $csv_column;
-                    $databases_input_cols->save();
+                    if ($is_file_column && $file_extension == 'zip' && !empty($csv_column)) {
+                        // レコードへの紐づけと添付の確定を同時に反映する。
+                        DB::transaction(function () use ($databases_input_cols) {
+                            $databases_input_cols->save();
+                            Uploads::where('id', $databases_input_cols->value)->update(['temporary_flag' => 0]);
+                        });
+                    } else {
+                        $databases_input_cols->save();
+                    }
                     // }
                 }
             }

@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Plugins\User\Databases;
 
+use App\Enums\CsvCharacterCode;
 use App\Enums\DatabaseColumnType;
 use App\Enums\StatusType;
 use App\Models\Common\Buckets;
@@ -16,11 +17,13 @@ use App\Models\User\Databases\DatabasesInputs;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\File;
 use Tests\Feature\Plugins\User\DefaultBucketRolesFeatureTestTrait;
 use Tests\TestCase;
+use ZipArchive;
 
 /**
- * データベースのリンク型カラムに対する保存時検証と表示時エスケープを検証する。
+ * データベースのリンク型・添付型カラムの保存と公開時の動作を検証する。
  *
  * 公開ページに保存されるリンク値が、確認画面経由・直接保存経由のどちらでも
  * URLとして制限され、既存の不正値もHTMLとして実行されないことを守る。
@@ -192,6 +195,62 @@ class DatabasesLinkColumnSecurityTest extends TestCase
         $this->assertDatabaseMissing('databases_input_cols', [
             'databases_columns_id' => $column->id,
         ]);
+    }
+
+    /**
+     * ZIP取込で新規登録したレコードの添付は確定し、未使用ファイルは一時ファイルに残ること。
+     */
+    public function testZipImportFinalizesOnlyAttachedFiles(): void
+    {
+        if (!class_exists(ZipArchive::class)) {
+            $this->markTestSkipped('ZIP取込には ZipArchive が必要です。');
+        }
+
+        $admin = $this->createContentAdminUser();
+        [$page, $frame, $column] = $this->createDatabaseSetup(DatabaseColumnType::file);
+        $storage_path = storage_path();
+        $test_storage = sys_get_temp_dir() . '/' . uniqid('databases-zip-', true);
+        File::makeDirectory($test_storage);
+        $this->app->useStoragePath($test_storage);
+        config(['filesystems.default' => 'local', 'filesystems.disks.local.root' => storage_path('app')]);
+
+        try {
+            $zip_path = storage_path('import.zip');
+            $zip = new ZipArchive();
+            $this->assertTrue($zip->open($zip_path, ZipArchive::CREATE));
+            $zip->addFromString(
+                'database/data.csv',
+                "id,{$column->column_name},公開日時,表示順,公開終了日時\n,uploads/attached.txt,2026/6/18 10:00,1,\n"
+            );
+            $zip->addFromString('database/uploads/attached.txt', 'attached');
+            $zip->addFromString('database/uploads/unused.txt', 'unused');
+            $this->assertTrue($zip->close());
+
+            $this->actingAs($admin)->post(
+                "/redirect/plugin/databases/uploadCsv/{$page->id}/{$frame->id}/{$column->databases_id}",
+                [
+                    'databases_csv' => new UploadedFile($zip_path, 'import.zip', null, null, true),
+                    'character_code' => CsvCharacterCode::utf_8,
+                    'redirect_path' => url("/plugin/databases/import/{$page->id}/{$frame->id}/{$column->databases_id}"),
+                ]
+            )->assertRedirect()->assertSessionHasNoErrors();
+
+            $attached = Uploads::where('client_original_name', 'attached.txt')->firstOrFail();
+            $this->assertDatabaseHas('databases_input_cols', [
+                'databases_columns_id' => $column->id,
+                'value' => (string) $attached->id,
+            ]);
+            $this->assertDatabaseHas('uploads', ['id' => $attached->id, 'temporary_flag' => 0]);
+            $unused = Uploads::where('client_original_name', 'unused.txt')->firstOrFail();
+            $this->assertDatabaseHas('uploads', ['id' => $unused->id, 'temporary_flag' => 1]);
+
+            auth()->logout();
+            $this->get("/file/{$attached->id}")->assertOk();
+            $this->get("/file/{$unused->id}")->assertNotFound();
+        } finally {
+            $this->app->useStoragePath($storage_path);
+            File::deleteDirectory($test_storage);
+        }
     }
 
     /**
