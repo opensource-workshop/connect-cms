@@ -21,6 +21,7 @@ use App\Models\Common\BucketsRoles;
 use App\Models\Common\Frame;
 use App\Models\Common\Like;
 use App\Models\Common\LikeUser;
+use App\Models\Common\Page;
 use App\Models\Common\Uploads;
 use App\Models\User\Databases\Databases;
 use App\Models\User\Databases\DatabasesColumns;
@@ -42,9 +43,11 @@ use App\Rules\CustomValiRequiredFileKeep;
 use App\Plugins\User\UserPluginBase;
 
 use App\Utilities\Csv\CsvUtils;
+use App\Utilities\Page\CommonAreaFrames;
 use App\Utilities\Zip\UnzipUtils;
 use App\Utilities\String\StringUtils;
 
+use App\Enums\AreaType;
 use App\Enums\Bs4TextColor;
 use App\Enums\CsvCharacterCode;
 use App\Enums\DatabaseColumnType;
@@ -201,7 +204,156 @@ class DatabasesPlugin extends UserPluginBase
         return $this->post;
     }
 
+    /**
+     * 添付ファイルの配信を、紐づくレコードの閲覧権限で制御する。
+     */
+    public static function canDownloadAttachment($request, Uploads $upload, ?Page $upload_page, ?Collection $upload_page_tree): array
+    {
+        $denied = [false, '対象ファイルに対する権限なし'];
+
+        // 投稿に紐づく前の一時ファイルは UploadController で所有者を確認する。
+        if ($upload->temporary_flag == 1) {
+            return [true, 'OK'];
+        }
+
+        if (!$upload_page) {
+            return $denied;
+        }
+
+        $plugin = new self();
+        $records = $plugin->getAttachmentRecords($upload);
+        $upload_page_tree = $upload_page->getPageTreeByGoingBackParent($upload_page_tree);
+        $frames_by_page = $plugin->getAttachmentFramesByPage($records, $upload_page);
+
+        return $plugin->hasViewableAttachmentRecord($request, $records, $frames_by_page, $upload_page, $upload_page_tree)
+            ? [true, 'OK']
+            : $denied;
+    }
+
     /* private関数 */
+
+    /**
+     * 添付IDを参照するレコードIDをバケツごとに一度だけ取得する。
+     */
+    private function getAttachmentRecords(Uploads $upload): Collection
+    {
+        return DatabasesInputs::query()
+            ->join('databases_input_cols', 'databases_input_cols.databases_inputs_id', '=', 'databases_inputs.id')
+            ->join('databases_columns', function ($join) {
+                $join->on('databases_columns.id', '=', 'databases_input_cols.databases_columns_id')
+                    ->on('databases_columns.databases_id', '=', 'databases_inputs.databases_id');
+            })
+            ->join('databases', 'databases.id', '=', 'databases_inputs.databases_id')
+            ->whereIn('databases_columns.column_type', [DatabaseColumnType::file, DatabaseColumnType::image, DatabaseColumnType::video])
+            ->where('databases_input_cols.value', (string) $upload->id)
+            ->toBase()
+            ->get(['databases_inputs.id', 'databases.bucket_id'])
+            ->groupBy('bucket_id');
+    }
+
+    /**
+     * 対象データベースの配置先フレームをページごとにまとめる。
+     */
+    private function getAttachmentFramesByPage(Collection $records, Page $upload_page): Collection
+    {
+        $frames_by_page = Frame::with('page')
+            ->where('plugin_name', 'databases')
+            ->whereIn('bucket_id', $records->keys())
+            ->get()
+            ->toBase()
+            ->groupBy('page_id');
+
+        // アップロード元ページでは、共通エリアを継承しているフレームも候補にする。
+        $common_area_frames = $frames_by_page->collapse()->filter(function ($frame) {
+            return (int)$frame->area_id !== AreaType::main;
+        });
+        $local_main_frames = $frames_by_page->get($upload_page->id, collect())->filter(function ($frame) {
+            return (int)$frame->area_id === AreaType::main;
+        });
+        $frames_by_page->put($upload_page->id, $local_main_frames->concat($common_area_frames));
+
+        return $frames_by_page;
+    }
+
+    /**
+     * 閲覧できる配置先で、添付先レコードの公開状態と編集権限を確認する。
+     */
+    private function hasViewableAttachmentRecord(
+        $request,
+        Collection $records,
+        Collection $frames_by_page,
+        Page $upload_page,
+        Collection $upload_page_tree
+    ): bool {
+        $original_page = $request->attributes->get('page');
+        $original_page_tree = $request->attributes->get('page_tree');
+
+        try {
+            foreach ($frames_by_page as $page_id => $frames) {
+                if ($upload_page->id == $page_id) {
+                    // アップロード元ページの閲覧権限は UploadController で確認済み。
+                    $page = $upload_page;
+                    $page_tree = $upload_page_tree;
+                } else {
+                    $page = $frames->first()->page;
+                    $page_tree = $this->getViewableAttachmentPageTree($request, $page);
+                    if (!$page_tree) {
+                        continue;
+                    }
+                }
+
+                $request->attributes->set('page', $page);
+                $request->attributes->set('page_tree', $page_tree);
+
+                $common_areas = new CommonAreaFrames($page);
+                $effective_frames_by_area = [];
+                foreach ($frames as $frame) {
+                    $area_id = (int)$frame->area_id;
+                    if ($area_id !== AreaType::main) {
+                        $effective_frames_by_area[$area_id] = $effective_frames_by_area[$area_id]
+                            ?? $common_areas->getEffectiveCommonAreaFrames($page_tree, $area_id)->pluck('id');
+
+                        if (!$effective_frames_by_area[$area_id]->contains($frame->id)) {
+                            continue;
+                        }
+                    }
+
+                    if (!$frame->isVisible($page, Auth::user()) || $frame->isInvisiblePrivateFrame()) {
+                        continue;
+                    }
+
+                    $this->frame = $frame;
+                    $this->buckets = $this->getBuckets($frame->id);
+                    $frame_records = DatabasesInputs::whereIn('id', $records->get($frame->bucket_id)->pluck('id'));
+                    if ($this->buckets && $this->appendDatabaseVisibility($frame_records)->exists()) {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        } finally {
+            $request->attributes->set('page', $original_page);
+            $request->attributes->set('page_tree', $original_page_tree);
+        }
+    }
+
+    /**
+     * 配置先ページを閲覧できる場合に、権限判定に使うページツリーを返す。
+     */
+    private function getViewableAttachmentPageTree($request, ?Page $page): ?Collection
+    {
+        if (!$page) {
+            return null;
+        }
+
+        $page_tree = Page::reversed()->ancestorsAndSelf($page->id);
+        if (!$page->isVisibleAncestorsAndSelf($page_tree) || $page->isRequestPassword($request, clone $page_tree)) {
+            return null;
+        }
+
+        return $page->getPageTreeByGoingBackParent($page_tree);
+    }
 
     /**
      * 公開終了後のレコードは、このデータベースで編集できる範囲に絞る。
@@ -1419,16 +1571,33 @@ class DatabasesPlugin extends UserPluginBase
     /**
      * 登録・更新入力のバリデーションルールを組み立てる
      */
-    private function getInputValidatorArray($databases_columns, bool $confirmed_file_id = false)
+    private function getInputValidatorArray($databases_columns, $page_id = null, $record_id = null)
     {
         $validator_array = array('column' => array(), 'message' => array());
 
         foreach ($databases_columns as $databases_column) {
-            if ($confirmed_file_id && DatabasesColumns::isFileColumnType($databases_column->column_type)) {
+            if ($page_id !== null && DatabasesColumns::isFileColumnType($databases_column->column_type)) {
                 $validator_rule = [];
                 $validator_rule[] = $databases_column->required ? 'required' : 'nullable';
                 $validator_rule[] = 'integer';
-                $validator_rule[] = Rule::exists('uploads', 'id')->where('plugin_name', 'databases');
+                // 本人がこのページで一時保存した添付か、編集中の同じ項目の既存添付だけを許可する。
+                $validator_rule[] = Rule::exists('uploads', 'id')
+                    ->where('plugin_name', 'databases')
+                    ->where(function ($query) use ($page_id, $record_id, $databases_column) {
+                        $query->where(function ($temporary) use ($page_id) {
+                            $temporary->where('temporary_flag', 1)
+                                ->where('created_id', Auth::id())
+                                ->where('page_id', $page_id);
+                        });
+                        if ($record_id) {
+                            $query->orWhereExists(function ($existing) use ($record_id, $databases_column) {
+                                $existing->selectRaw('1')->from('databases_input_cols')
+                                    ->where('databases_inputs_id', $record_id)
+                                    ->where('databases_columns_id', $databases_column->id)
+                                    ->whereRaw('databases_input_cols.value = CAST(uploads.id AS CHAR)');
+                            });
+                        }
+                    });
                 $validator_array['column']['databases_columns_value.' . $databases_column->id] = $validator_rule;
                 $validator_array['message']['databases_columns_value.' . $databases_column->id] = $databases_column->column_name;
                 continue;
@@ -1633,6 +1802,7 @@ class DatabasesPlugin extends UserPluginBase
                         'plugin_name'          => 'databases',
                         'page_id'              => $page_id,
                         'temporary_flag'       => 1,
+                        'check_method'         => 'canDownloadAttachment',
                         'created_id'           => Auth::user()->id,
                     ]);
 
@@ -1694,7 +1864,7 @@ class DatabasesPlugin extends UserPluginBase
         $databases_columns = $this->removeRegistEditHideColumns($all_databases_columns);
 
         // publicStoreは確認画面で一時保存したファイルIDを受け取るため、ファイル系はアップロードIDとして検証する。
-        $validator_array = $this->getInputValidatorArray($databases_columns, true);
+        $validator_array = $this->getInputValidatorArray($databases_columns, $page_id, $id);
         $this->normalizeInputRequest($request, $databases_columns);
 
         // 項目のエラーチェック。publicConfirmを経由しない直接POSTでも同じ検証を行う。
@@ -1815,9 +1985,12 @@ class DatabasesPlugin extends UserPluginBase
                 $databases_input_cols->value = $value;
                 $databases_input_cols->save();
 
-                // ファイルタイプがファイル系の場合は、uploads テーブルの一時フラグを更新
-                if (DatabasesColumns::isFileColumnType($databases_column->column_type)) {
-                    $uploads_count = Uploads::where('id', $value)->update(['temporary_flag' => 0]);
+                // 更新前に一時保存した添付にも、確定と同時に公開期間の判定を適用する。
+                if (DatabasesColumns::isFileColumnType($databases_column->column_type) && !empty($value)) {
+                    Uploads::whereKey($value)->where('plugin_name', 'databases')->update([
+                        'temporary_flag' => 0,
+                        'check_method' => DB::raw("COALESCE(check_method, 'canDownloadAttachment')"),
+                    ]);
                 }
             }
         }
@@ -3632,6 +3805,7 @@ class DatabasesPlugin extends UserPluginBase
                     'plugin_name'          => 'databases',
                     'page_id'              => $page_id,
                     'temporary_flag'       => 1,
+                    'check_method'         => 'canDownloadAttachment',
                     'created_id'           => Auth::user()->id,
                 ]);
                 // Log::debug(var_export($filesystem->mimeType($unzip_uploads_full_path), true));
