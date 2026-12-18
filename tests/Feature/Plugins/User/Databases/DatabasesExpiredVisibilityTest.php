@@ -188,12 +188,40 @@ class DatabasesExpiredVisibilityTest extends TestCase
         $this->post("$detail_url/{$other_expired->id}")->assertOk()->assertDontSee('他人の終了レコード');
         $this->actingAs($editor)->post("$detail_url/{$own_expired->id}")->assertOk()->assertDontSee('編集者本人の終了レコード');
 
-        // 更新前の確認画面から保存した添付にも、公開終了日時が適用される。
         $database->data_save_flag = 1;
         $database->save();
         $file_column_id = DatabasesInputCols::where('databases_inputs_id', $published->id)
             ->where('value', $published_file->id)
             ->value('databases_columns_id');
+        $store_url = "/redirect/plugin/databases/publicStore/{$page->id}/{$frame->id}";
+        $this->actingAs($admin);
+        // 他人の一時添付や、別レコード・別カラムの確定済み添付は流用できない。
+        $other_page_file = $this->createAttachment($published, $other_page->id, DatabaseColumnType::file, true);
+        $record_count = DatabasesInputs::where('databases_id', $database->id)->count();
+        foreach ([
+            [$store_url, $temporary_file],
+            [$store_url, $other_page_file],
+            [$store_url, $published_file],
+            ["$store_url/{$published->id}", $other_file],
+            ["$store_url/{$other_expired->id}", $other_file],
+        ] as [$url, $invalid_file]) {
+            $this->post($url, [
+                'databases_columns_value' => [$file_column_id => $invalid_file->id],
+                'posted_at' => '2026-06-19 10:00',
+            ])->assertRedirect();
+            $this->assertSame($record_count, DatabasesInputs::where('databases_id', $database->id)->count());
+        }
+        $this->assertTrue((bool) $temporary_file->fresh()->temporary_flag);
+        $this->assertSame(1, DatabasesInputCols::where('databases_columns_id', $file_column_id)->count());
+
+        // 元のレコードの同じカラムでは添付を維持できる。
+        $this->post("$store_url/{$published->id}", [
+            'databases_columns_value' => [$file_column_id => $published_file->id],
+            'posted_at' => '2026-06-19 10:00',
+        ])->assertRedirect();
+        $this->assertAttachmentResponse($published_file, true);
+
+        // 更新前の確認画面から保存した添付にも、公開終了日時が適用される。
         Uploads::whereKey($temporary_file->id)->update(['check_method' => null, 'created_id' => $admin->id]);
         $this->actingAs($admin)->post("/redirect/plugin/databases/publicStore/{$page->id}/{$frame->id}", [
             'databases_columns_value' => [

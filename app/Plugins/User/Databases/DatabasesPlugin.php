@@ -2,7 +2,6 @@
 
 namespace App\Plugins\User\Databases;
 
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
@@ -222,7 +221,7 @@ class DatabasesPlugin extends UserPluginBase
         }
 
         $plugin = new self();
-        $records = $plugin->queryAttachmentRecords($upload);
+        $records = $plugin->getAttachmentRecords($upload);
         $upload_page_tree = $upload_page->getPageTreeByGoingBackParent($upload_page_tree);
         $frames_by_page = $plugin->getAttachmentFramesByPage($records, $upload_page);
 
@@ -234,9 +233,9 @@ class DatabasesPlugin extends UserPluginBase
     /* private関数 */
 
     /**
-     * 添付IDを参照するレコードを取得するクエリを組み立てる。
+     * 添付IDを参照するレコードIDをバケツごとに一度だけ取得する。
      */
-    private function queryAttachmentRecords(Uploads $upload): Builder
+    private function getAttachmentRecords(Uploads $upload): Collection
     {
         return DatabasesInputs::query()
             ->join('databases_input_cols', 'databases_input_cols.databases_inputs_id', '=', 'databases_inputs.id')
@@ -246,17 +245,20 @@ class DatabasesPlugin extends UserPluginBase
             })
             ->join('databases', 'databases.id', '=', 'databases_inputs.databases_id')
             ->whereIn('databases_columns.column_type', [DatabaseColumnType::file, DatabaseColumnType::image, DatabaseColumnType::video])
-            ->where('databases_input_cols.value', (string) $upload->id);
+            ->where('databases_input_cols.value', (string) $upload->id)
+            ->toBase()
+            ->get(['databases_inputs.id', 'databases.bucket_id'])
+            ->groupBy('bucket_id');
     }
 
     /**
      * 対象データベースの配置先フレームをページごとにまとめる。
      */
-    private function getAttachmentFramesByPage(Builder $records, Page $upload_page): Collection
+    private function getAttachmentFramesByPage(Collection $records, Page $upload_page): Collection
     {
         $frames_by_page = Frame::with('page')
             ->where('plugin_name', 'databases')
-            ->whereIn('bucket_id', (clone $records)->select('databases.bucket_id'))
+            ->whereIn('bucket_id', $records->keys())
             ->get()
             ->toBase()
             ->groupBy('page_id');
@@ -278,7 +280,7 @@ class DatabasesPlugin extends UserPluginBase
      */
     private function hasViewableAttachmentRecord(
         $request,
-        Builder $records,
+        Collection $records,
         Collection $frames_by_page,
         Page $upload_page,
         Collection $upload_page_tree
@@ -322,7 +324,7 @@ class DatabasesPlugin extends UserPluginBase
 
                     $this->frame = $frame;
                     $this->buckets = $this->getBuckets($frame->id);
-                    $frame_records = (clone $records)->where('databases.bucket_id', $frame->bucket_id);
+                    $frame_records = DatabasesInputs::whereIn('id', $records->get($frame->bucket_id)->pluck('id'));
                     if ($this->buckets && $this->appendDatabaseVisibility($frame_records)->exists()) {
                         return true;
                     }
@@ -1569,16 +1571,33 @@ class DatabasesPlugin extends UserPluginBase
     /**
      * 登録・更新入力のバリデーションルールを組み立てる
      */
-    private function getInputValidatorArray($databases_columns, bool $confirmed_file_id = false)
+    private function getInputValidatorArray($databases_columns, $page_id = null, $record_id = null)
     {
         $validator_array = array('column' => array(), 'message' => array());
 
         foreach ($databases_columns as $databases_column) {
-            if ($confirmed_file_id && DatabasesColumns::isFileColumnType($databases_column->column_type)) {
+            if ($page_id !== null && DatabasesColumns::isFileColumnType($databases_column->column_type)) {
                 $validator_rule = [];
                 $validator_rule[] = $databases_column->required ? 'required' : 'nullable';
                 $validator_rule[] = 'integer';
-                $validator_rule[] = Rule::exists('uploads', 'id')->where('plugin_name', 'databases');
+                // 本人がこのページで一時保存した添付か、編集中の同じ項目の既存添付だけを許可する。
+                $validator_rule[] = Rule::exists('uploads', 'id')
+                    ->where('plugin_name', 'databases')
+                    ->where(function ($query) use ($page_id, $record_id, $databases_column) {
+                        $query->where(function ($temporary) use ($page_id) {
+                            $temporary->where('temporary_flag', 1)
+                                ->where('created_id', Auth::id())
+                                ->where('page_id', $page_id);
+                        });
+                        if ($record_id) {
+                            $query->orWhereExists(function ($existing) use ($record_id, $databases_column) {
+                                $existing->selectRaw('1')->from('databases_input_cols')
+                                    ->where('databases_inputs_id', $record_id)
+                                    ->where('databases_columns_id', $databases_column->id)
+                                    ->whereRaw('databases_input_cols.value = CAST(uploads.id AS CHAR)');
+                            });
+                        }
+                    });
                 $validator_array['column']['databases_columns_value.' . $databases_column->id] = $validator_rule;
                 $validator_array['message']['databases_columns_value.' . $databases_column->id] = $databases_column->column_name;
                 continue;
@@ -1845,7 +1864,7 @@ class DatabasesPlugin extends UserPluginBase
         $databases_columns = $this->removeRegistEditHideColumns($all_databases_columns);
 
         // publicStoreは確認画面で一時保存したファイルIDを受け取るため、ファイル系はアップロードIDとして検証する。
-        $validator_array = $this->getInputValidatorArray($databases_columns, true);
+        $validator_array = $this->getInputValidatorArray($databases_columns, $page_id, $id);
         $this->normalizeInputRequest($request, $databases_columns);
 
         // 項目のエラーチェック。publicConfirmを経由しない直接POSTでも同じ検証を行う。

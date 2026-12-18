@@ -152,6 +152,7 @@ class DatabasesLinkColumnSecurityTest extends TestCase
             'plugin_name' => 'databases',
             'page_id' => $page->id,
             'temporary_flag' => 1,
+            'created_id' => $admin->id,
         ]);
 
         $response = $this->actingAs($admin)->post(
