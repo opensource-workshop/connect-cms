@@ -104,30 +104,30 @@
 
             <div class="form-group">
                 <label class="col-form-label">SMTPサーバアドレス <small class="text-muted">(MAIL_HOST)</small></label>
-                <input type="text" name="mail_host" value="{{config('mail.host')}}" class="form-control">
+                <input type="text" name="mail_host" value="{{$smtp_settings['host']}}" class="form-control">
 
             </div>
 
             <div class="form-group">
                 <label class="col-form-label">SMTPサーバのポート番号 <small class="text-muted">(MAIL_PORT)</small></label>
-                <input type="text" name="mail_port" value="{{config('mail.port')}}" class="form-control">
+                <input type="text" name="mail_port" value="{{$smtp_settings['port']}}" class="form-control">
             </div>
 
             <div class="form-group">
                 <label class="col-form-label">SMTPAuthのユーザ <small class="text-muted">(MAIL_USERNAME)</small></label>
-                <input type="text" name="mail_username" value="{{config('mail.username')}}" class="form-control">
+                <input type="text" name="mail_username" value="{{$smtp_settings['username']}}" class="form-control">
             </div>
 
             <div class="form-group">
                 <label class="col-form-label">SMTPAuthのパスワード <small class="text-muted">(MAIL_PASSWORD)</small></label>
-                <input type="password" name="mail_password" value="{{config('mail.password')}}" class="form-control">
+                <input type="password" name="mail_password" value="{{$smtp_settings['password']}}" class="form-control">
             </div>
 
             <div class="form-group">
                 <label class="col-form-label">メール暗号化 <small class="text-muted">(MAIL_ENCRYPTION)</small></label>
                 <select name="mail_encryption" class="form-control">
-                    <option value="null"@if(config('mail.encryption') == '' || config('mail.encryption') == 'null') selected @endif>設定なし</option>
-                    <option value="tls"@if(config('mail.encryption') == 'tls') selected @endif>TLS</option>
+                    <option value="null"@if($smtp_settings['encryption'] == '' || $smtp_settings['encryption'] == 'null') selected @endif>設定なし</option>
+                    <option value="tls"@if($smtp_settings['encryption'] == 'tls') selected @endif>TLS</option>
                 </select>
             </div>
 
