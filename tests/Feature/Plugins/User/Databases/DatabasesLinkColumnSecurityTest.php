@@ -198,9 +198,9 @@ class DatabasesLinkColumnSecurityTest extends TestCase
     }
 
     /**
-     * ZIP取込で新規登録したレコードの添付は確定し、未使用ファイルは一時ファイルに残ること。
+     * ZIP取込で新規登録したレコードの添付は確定し、未使用ファイルはDBとディスクに残らないこと。
      */
-    public function testZipImportFinalizesOnlyAttachedFiles(): void
+    public function testZipImportStoresOnlyAttachedFiles(): void
     {
         if (!class_exists(ZipArchive::class)) {
             $this->markTestSkipped('ZIP取込には ZipArchive が必要です。');
@@ -241,12 +241,13 @@ class DatabasesLinkColumnSecurityTest extends TestCase
                 'value' => (string) $attached->id,
             ]);
             $this->assertDatabaseHas('uploads', ['id' => $attached->id, 'temporary_flag' => 0]);
-            $unused = Uploads::where('client_original_name', 'unused.txt')->firstOrFail();
-            $this->assertDatabaseHas('uploads', ['id' => $unused->id, 'temporary_flag' => 1]);
+            $this->assertDatabaseMissing('uploads', ['client_original_name' => 'unused.txt']);
+            $stored_files = File::allFiles(storage_path('app'));
+            $this->assertCount(1, $stored_files);
+            $this->assertSame($attached->id . '.txt', $stored_files[0]->getFilename());
 
             auth()->logout();
             $this->get("/file/{$attached->id}")->assertOk();
-            $this->get("/file/{$unused->id}")->assertNotFound();
         } finally {
             $this->app->useStoragePath($storage_path);
             File::deleteDirectory($test_storage);

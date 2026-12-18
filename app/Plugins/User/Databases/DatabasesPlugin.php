@@ -3762,7 +3762,7 @@ class DatabasesPlugin extends UserPluginBase
         }
 
         // データ項目のエラーチェック
-        $error_msgs = $this->checkCvslines($fp, $databases_columns, $id, $file_extension, $unzip_dir_full_path);
+        [$error_msgs, $referenced_upload_paths] = $this->checkCvslines($fp, $databases_columns, $id, $file_extension, $unzip_dir_full_path);
         if (!empty($error_msgs)) {
             // 一時ファイルの削除
             fclose($fp);
@@ -3773,14 +3773,7 @@ class DatabasesPlugin extends UserPluginBase
         }
 
         if ($file_extension == 'zip') {
-            // １．全ファイルアップロード
-            //     uploadsフォルダを全アップロード、変数にアップロードIDもつ
-            //     使われないファイルがアップロードされる事もあるが、temporary_flag = 1で残るので後から判別可能（今後ファイルクリーアップ作って綺麗にする方向かなぁ）
-
-            // パターンにマッチするパス名を探す。
-            // $unzip_uploads_full_paths = glob($unzip_dir_full_path . "database/uploads/*");
-            $unzip_uploads_full_paths = glob($unzip_dir_full_path . "*/uploads/*");
-            // Log::debug(var_export($unzip_uploads_full_paths, true));
+            // CSVから参照される添付だけを保存する。未使用ファイルは展開先の削除時に破棄する。
             $filesystem = new Filesystem();
 
             // アップロードしたzipのアップロードファイル
@@ -3791,7 +3784,7 @@ class DatabasesPlugin extends UserPluginBase
             // ];
             $unzip_uploadeds = [];
 
-            foreach ($unzip_uploads_full_paths as $unzip_uploads_full_path) {
+            foreach ($referenced_upload_paths as $unzip_uploads_full_path) {
                 // uploads テーブルに情報追加、ファイルのid を取得する
                 $upload = Uploads::create([
                     // 'client_original_name' => $request->file($req_filename)->getClientOriginalName(),
@@ -4195,10 +4188,7 @@ class DatabasesPlugin extends UserPluginBase
 
         $filesystem = new Filesystem();
         $unzip_uploads_full_paths2 = [];
-        // $unzip_uploads_full_paths2 = [
-        //     'uploads/MP4_test_movie.mp4' => 'C:\\connect-cms\\htdocs\\storage\\app/tmp/database/5f5731f7d3ac92.19491258/database/uploads/MP4_test_movie.mp4',
-        //     'uploads/file2.jpg' => 'C:\\connect-cms\\htdocs\\storage\\app/tmp/database/5f5731f7d3ac92.19491258/database/uploads/file2.jpg'
-        // ];
+        $referenced_upload_paths = [];
 
         if ($file_extension == 'zip') {
             // パターンにマッチするパス名を探す。
@@ -4238,7 +4228,8 @@ class DatabasesPlugin extends UserPluginBase
                             if (DatabasesColumns::isFileColumnType($databases_columns[$col]->column_type)) {
                                 // バリデーションのためだけに、一時的にパスをフルパスに書き換える。
                                 if (isset($unzip_uploads_full_paths2[$csv_column])) {
-                                    $csv_column = $unzip_uploads_full_paths2[$csv_column];
+                                    $referenced_upload_paths[$csv_column] = $unzip_uploads_full_paths2[$csv_column];
+                                    $csv_column = $referenced_upload_paths[$csv_column];
                                 } else {
                                     // 対応するパスが無いため、エラー
                                     $csv_column = null;
@@ -4292,7 +4283,7 @@ class DatabasesPlugin extends UserPluginBase
             $line_count++;
         }
 
-        return $errors;
+        return [$errors, $referenced_upload_paths];
     }
 
     /**
