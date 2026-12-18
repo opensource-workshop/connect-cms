@@ -44,6 +44,7 @@ use App\Rules\CustomValiRequiredFileKeep;
 use App\Plugins\User\UserPluginBase;
 
 use App\Utilities\Csv\CsvUtils;
+use App\Utilities\Page\CommonAreaFrames;
 use App\Utilities\Zip\UnzipUtils;
 use App\Utilities\String\StringUtils;
 
@@ -223,7 +224,7 @@ class DatabasesPlugin extends UserPluginBase
         $plugin = new self();
         $records = $plugin->queryAttachmentRecords($upload);
         $upload_page_tree = $upload_page->getPageTreeByGoingBackParent($upload_page_tree);
-        $frames_by_page = $plugin->getAttachmentFramesByPage($records, $upload_page, $upload_page_tree);
+        $frames_by_page = $plugin->getAttachmentFramesByPage($records, $upload_page);
 
         return $plugin->hasViewableAttachmentRecord($request, $records, $frames_by_page, $upload_page, $upload_page_tree)
             ? [true, 'OK']
@@ -251,7 +252,7 @@ class DatabasesPlugin extends UserPluginBase
     /**
      * 対象データベースの配置先フレームをページごとにまとめる。
      */
-    private function getAttachmentFramesByPage(Builder $records, Page $upload_page, Collection $upload_page_tree): Collection
+    private function getAttachmentFramesByPage(Builder $records, Page $upload_page): Collection
     {
         $frames_by_page = Frame::with('page')
             ->where('plugin_name', 'databases')
@@ -260,13 +261,14 @@ class DatabasesPlugin extends UserPluginBase
             ->toBase()
             ->groupBy('page_id');
 
-        // 共通エリアの添付は、アップロードしたページでの表示文脈も引き続き使う。
-        $inherited_frames = $frames_by_page->only($upload_page_tree->pluck('id')->all())
-            ->collapse()
-            ->filter(function ($frame) use ($upload_page) {
-                return $frame->page_id != $upload_page->id && $frame->area_id != AreaType::main;
-            });
-        $frames_by_page->put($upload_page->id, $frames_by_page->get($upload_page->id, collect())->concat($inherited_frames));
+        // アップロード元ページでは、共通エリアを継承しているフレームも候補にする。
+        $common_area_frames = $frames_by_page->collapse()->filter(function ($frame) {
+            return (int)$frame->area_id !== AreaType::main;
+        });
+        $local_main_frames = $frames_by_page->get($upload_page->id, collect())->filter(function ($frame) {
+            return (int)$frame->area_id === AreaType::main;
+        });
+        $frames_by_page->put($upload_page->id, $local_main_frames->concat($common_area_frames));
 
         return $frames_by_page;
     }
@@ -301,7 +303,19 @@ class DatabasesPlugin extends UserPluginBase
                 $request->attributes->set('page', $page);
                 $request->attributes->set('page_tree', $page_tree);
 
+                $common_areas = new CommonAreaFrames($page);
+                $effective_frames_by_area = [];
                 foreach ($frames as $frame) {
+                    $area_id = (int)$frame->area_id;
+                    if ($area_id !== AreaType::main) {
+                        $effective_frames_by_area[$area_id] = $effective_frames_by_area[$area_id]
+                            ?? $common_areas->getEffectiveCommonAreaFrames($page_tree, $area_id)->pluck('id');
+
+                        if (!$effective_frames_by_area[$area_id]->contains($frame->id)) {
+                            continue;
+                        }
+                    }
+
                     if (!$frame->isVisible($page, Auth::user()) || $frame->isInvisiblePrivateFrame()) {
                         continue;
                     }
@@ -1952,9 +1966,12 @@ class DatabasesPlugin extends UserPluginBase
                 $databases_input_cols->value = $value;
                 $databases_input_cols->save();
 
-                // ファイルタイプがファイル系の場合は、uploads テーブルの一時フラグを更新
-                if (DatabasesColumns::isFileColumnType($databases_column->column_type)) {
-                    $uploads_count = Uploads::where('id', $value)->update(['temporary_flag' => 0]);
+                // 更新前に一時保存した添付にも、確定と同時に公開期間の判定を適用する。
+                if (DatabasesColumns::isFileColumnType($databases_column->column_type) && !empty($value)) {
+                    Uploads::whereKey($value)->where('plugin_name', 'databases')->update([
+                        'temporary_flag' => 0,
+                        'check_method' => DB::raw("COALESCE(check_method, 'canDownloadAttachment')"),
+                    ]);
                 }
             }
         }

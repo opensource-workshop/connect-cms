@@ -2,10 +2,13 @@
 
 namespace Tests\Feature\Plugins\User\Databases;
 
+use App\Enums\AreaType;
 use App\Enums\DatabaseColumnType;
 use App\Enums\StatusType;
 use App\Models\Common\Buckets;
 use App\Models\Common\BucketsRoles;
+use App\Models\Common\Frame;
+use App\Models\Common\Page;
 use App\Models\Common\Uploads;
 use App\Models\Core\UsersRoles;
 use App\Models\User\Databases\Databases;
@@ -101,6 +104,25 @@ class DatabasesExpiredVisibilityTest extends TestCase
         $this->assertAttachmentResponse($other_file, false);
         $this->get("/file/{$temporary_file->id}")->assertNotFound();
 
+        // 共通エリアを継承する間は取得でき、子ページの配置で上書きされると取得できない。
+        $parent = Page::factory()->create();
+        $parent->appendNode($page);
+        $page->update(['layout' => '1|1|1|1']);
+        $frame->update(['page_id' => $parent->id, 'area_id' => AreaType::header, 'page_only' => 2]);
+        $this->assertAttachmentResponse($published_file, true);
+
+        $child_frame = Frame::factory()->create([
+            'page_id' => $page->id,
+            'area_id' => AreaType::header,
+            'page_only' => 0,
+        ]);
+        $this->assertAttachmentResponse($published_file, false);
+        $child_frame->delete();
+
+        $page->update(['layout' => '0|1|1|1']);
+        $this->assertAttachmentResponse($published_file, false);
+        $frame->update(['page_id' => $page->id, 'area_id' => AreaType::main, 'page_only' => 0]);
+
         // 元のフレームが紐づけを解除しても、別ページで公開中の添付を取得できる。
         [$other_page, $other_frame] = $this->createPluginFrame('databases');
         $other_frame->update(['bucket_id' => $bucket->id]);
@@ -165,6 +187,31 @@ class DatabasesExpiredVisibilityTest extends TestCase
         ]);
         $this->post("$detail_url/{$other_expired->id}")->assertOk()->assertDontSee('他人の終了レコード');
         $this->actingAs($editor)->post("$detail_url/{$own_expired->id}")->assertOk()->assertDontSee('編集者本人の終了レコード');
+
+        // 更新前の確認画面から保存した添付にも、公開終了日時が適用される。
+        $database->data_save_flag = 1;
+        $database->save();
+        $file_column_id = DatabasesInputCols::where('databases_inputs_id', $published->id)
+            ->where('value', $published_file->id)
+            ->value('databases_columns_id');
+        Uploads::whereKey($temporary_file->id)->update(['check_method' => null, 'created_id' => $admin->id]);
+        $this->actingAs($admin)->post("/redirect/plugin/databases/publicStore/{$page->id}/{$frame->id}", [
+            'databases_columns_value' => [
+                $column->id => '更新前に確認した添付のレコード',
+                $file_column_id => $temporary_file->id,
+            ],
+            'posted_at' => '2026-06-19 10:00',
+            'expires_at' => '2026-06-20 12:01',
+        ])->assertRedirect();
+        $this->assertDatabaseHas('uploads', [
+            'id' => $temporary_file->id,
+            'temporary_flag' => 0,
+            'check_method' => 'canDownloadAttachment',
+        ]);
+        $this->actingAs($editor);
+        $this->assertAttachmentResponse($temporary_file, true);
+        $this->travel(1)->minute();
+        $this->assertAttachmentResponse($temporary_file, false);
     }
 
     /**
