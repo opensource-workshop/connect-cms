@@ -3762,7 +3762,7 @@ class DatabasesPlugin extends UserPluginBase
         }
 
         // データ項目のエラーチェック
-        [$error_msgs, $referenced_upload_paths] = $this->checkCvslines($fp, $databases_columns, $id, $file_extension, $unzip_dir_full_path);
+        [$error_msgs, $referenced_upload_paths] = $this->checkCvslines($fp, $databases_columns, $id, $file_extension, $csv_full_path);
         if (!empty($error_msgs)) {
             // 一時ファイルの削除
             fclose($fp);
@@ -3777,14 +3777,9 @@ class DatabasesPlugin extends UserPluginBase
             $filesystem = new Filesystem();
 
             // アップロードしたzipのアップロードファイル
-            // $unzip_uploadeds = [
-            //     991 => 'uploads/filename1.jpg',
-            //     992 => 'uploads/filename2.jpg',
-            //     993 => 'uploads/filename3.jpg',
-            // ];
             $unzip_uploadeds = [];
 
-            foreach ($referenced_upload_paths as $unzip_uploads_full_path) {
+            foreach ($referenced_upload_paths as $relative_path => $unzip_uploads_full_path) {
                 // uploads テーブルに情報追加、ファイルのid を取得する
                 $upload = Uploads::create([
                     // 'client_original_name' => $request->file($req_filename)->getClientOriginalName(),
@@ -3831,7 +3826,7 @@ class DatabasesPlugin extends UserPluginBase
                 $unzip_extension = $filesystem->extension($unzip_uploads_full_path) ? '.'.$filesystem->extension($unzip_uploads_full_path) : '';
                 $filesystem->move($unzip_uploads_full_path, storage_path('app/') . $directory . '/' . $upload->id . $unzip_extension);
 
-                $unzip_uploadeds[$upload->id] = 'uploads/' . $filesystem->basename($unzip_uploads_full_path);
+                $unzip_uploadeds[$relative_path] = $upload->id;
             }
         }
 
@@ -3889,43 +3884,7 @@ class DatabasesPlugin extends UserPluginBase
                             // ファイルタイプ
                             if (DatabasesColumns::isFileColumnType($databases_columns[$col]->column_type)) {
                                 // パスをアップロードIDに書き換える。
-                                $csv_column = array_search($csv_column, $unzip_uploadeds);
-                                $csv_column = $csv_column === false ? null : $csv_column;
-
-                                if (!empty($databases_inputs_id)) {
-                                    // 更新
-
-                                    // アップロードIDあり
-                                    if ($csv_column) {
-                                        // Uploadファイル削除
-                                        // Uploadデータ削除
-                                        // ファイル系データ削除
-
-                                        // 削除するファイル情報が入っている詳細データの特定
-                                        $del_databases_input_cols = DatabasesInputCols::where('databases_inputs_id', $databases_inputs_id)
-                                                                                    ->where('databases_columns_id', $databases_columns[$col]->id)
-                                                                                    ->first();
-                                        // ファイルが添付されていた場合
-                                        if ($del_databases_input_cols && $del_databases_input_cols->value) {
-                                            // 削除するファイルデータ
-                                            $delete_upload = Uploads::find($del_databases_input_cols->value);
-
-                                            // ファイルの削除
-                                            if ($delete_upload) {
-                                                $directory = $this->getDirectory($delete_upload->id);
-                                                Storage::delete($directory . '/' . $delete_upload->id . '.' .$delete_upload->extension);
-
-                                                // データベースの削除
-                                                $delete_upload->delete();
-                                            }
-                                        }
-
-                                        // DatabasesInputColsのデータありのファイルタイプは、ここで消す
-                                        DatabasesInputCols::where('databases_inputs_id', $databases_inputs_id)
-                                                            ->where('databases_columns_id', $databases_columns[$col]->id)
-                                                            ->delete();
-                                    }
-                                }
+                                $csv_column = $unzip_uploadeds[$csv_column] ?? null;
                             }
                         }
                         // 複数選択型
@@ -4039,11 +3998,7 @@ class DatabasesPlugin extends UserPluginBase
                     // $databases_input_cols->value = $value;
                     $databases_input_cols->value = $csv_column;
                     if ($is_file_column && $file_extension == 'zip' && !empty($csv_column)) {
-                        // レコードへの紐づけと添付の確定を同時に反映する。
-                        DB::transaction(function () use ($databases_input_cols) {
-                            $databases_input_cols->save();
-                            Uploads::where('id', $databases_input_cols->value)->update(['temporary_flag' => 0]);
-                        });
+                        $this->saveImportedAttachment($databases_input_cols);
                     } else {
                         $databases_input_cols->save();
                     }
@@ -4062,6 +4017,38 @@ class DatabasesPlugin extends UserPluginBase
         $request->flash_message = 'インポートしました。';
 
         // redirect_path指定して自動遷移するため、returnで表示viewの指定不要。
+    }
+
+    /**
+     * ZIP添付の差し替えと確定をまとめて保存し、参照されなくなった旧ファイルを削除する。
+     */
+    private function saveImportedAttachment(DatabasesInputCols $input_col): void
+    {
+        $old_upload = DB::transaction(function () use ($input_col) {
+            // 同じレコードへの複数の取込で旧添付の取得と更新が競合しないようにする。
+            DatabasesInputs::whereKey($input_col->databases_inputs_id)->lockForUpdate()->firstOrFail();
+
+            $old_columns = DatabasesInputCols::where('databases_inputs_id', $input_col->databases_inputs_id)
+                ->where('databases_columns_id', $input_col->databases_columns_id);
+            $old_upload_id = $old_columns->value('value');
+
+            $old_columns->delete();
+            $input_col->save();
+            Uploads::whereKey($input_col->value)->update(['temporary_flag' => 0]);
+
+            $old_upload = $old_upload_id ? Uploads::find($old_upload_id) : null;
+            if ($old_upload && $this->getAttachmentRecords($old_upload)->isEmpty()) {
+                $old_upload->delete();
+                return $old_upload;
+            }
+
+            return null;
+        });
+
+        if ($old_upload) {
+            $extension = $old_upload->extension ? '.' . $old_upload->extension : '';
+            Storage::delete($this->getDirectory($old_upload->id) . '/' . $old_upload->id . $extension);
+        }
     }
 
     /**
@@ -4103,7 +4090,7 @@ class DatabasesPlugin extends UserPluginBase
     /**
      * CSVデータ行チェック
      */
-    private function checkCvslines($fp, $databases_columns, $databases_id, $file_extension, $unzip_dir_full_path)
+    private function checkCvslines($fp, $databases_columns, $databases_id, $file_extension, $csv_full_path)
     {
         $messages = [];
         $rules = [];
@@ -4190,12 +4177,10 @@ class DatabasesPlugin extends UserPluginBase
         $unzip_uploads_full_paths2 = [];
         $referenced_upload_paths = [];
 
-        if ($file_extension == 'zip') {
-            // パターンにマッチするパス名を探す。
-            $unzip_uploads_full_paths = glob($unzip_dir_full_path . "*/uploads/*");
-
-            foreach ($unzip_uploads_full_paths as $unzip_uploads_full_path) {
-                $unzip_uploads_full_paths2['uploads/' . $filesystem->basename($unzip_uploads_full_path)] = $unzip_uploads_full_path;
+        $uploads_directory = dirname($csv_full_path) . '/uploads';
+        if ($file_extension == 'zip' && $filesystem->isDirectory($uploads_directory)) {
+            foreach ($filesystem->files($uploads_directory) as $file) {
+                $unzip_uploads_full_paths2['uploads/' . $file->getFilename()] = $file->getPathname();
             }
         }
 
