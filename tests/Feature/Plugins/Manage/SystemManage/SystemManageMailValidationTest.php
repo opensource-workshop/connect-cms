@@ -154,6 +154,27 @@ class SystemManageMailValidationTest extends TestCase
     }
 
     /**
+     * 新旧の設定キーが共存するとき、2系のSMTP設定を使って保存できること。
+     */
+    public function testMailSettingsPreferNestedSmtpConfig(): void
+    {
+        $admin = $this->createSystemAdminUser();
+        $this->writeTestEnvFile();
+        $this->setMailConfigValuesForTestEnv([
+            'mail.host' => 'legacy.smtp.example.com',
+            'mail.mailers.smtp.host' => 'old.smtp.example.com',
+        ]);
+
+        $response = $this->actingAs($admin)->post('/manage/system/updateMail', $this->buildMailPayload([
+            'mail_host' => 'new.smtp.example.com',
+        ]));
+
+        $response->assertRedirect('/manage/system/mail');
+        $response->assertSessionDoesntHaveErrors();
+        $this->assertStringContainsString("MAIL_HOST=new.smtp.example.com\n", $this->readEnvFile());
+    }
+
+    /**
      * 既存のメール設定値に正規表現の特殊文字が含まれても、次回更新で .env を破損しないこと。
      */
     public function testMailSettingsPreserveEnvWhenCurrentPasswordContainsRegexDelimiter(): void
@@ -285,6 +306,7 @@ class SystemManageMailValidationTest extends TestCase
         config(array_merge([
             'mail.from.address' => 'old@example.com',
             'mail.from.name' => 'Old Mail Name',
+            'mail.mailers.smtp' => [],
             'mail.host' => 'old.smtp.example.com',
             'mail.port' => '587',
             'mail.username' => 'old-user',

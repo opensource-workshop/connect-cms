@@ -236,6 +236,7 @@ class SystemManage extends ManagePluginBase
             "plugin_name"        => "system",
             "mail_auth_method"   => $mail_auth_method,
             "oauth2_configs"     => $oauth2_configs,
+            "smtp_settings"      => $this->getSmtpSettings(),
             "is_oauth2_connected" => $this->getMs365MailOauth2Service()->isConnected(),
         ]);
     }
@@ -281,6 +282,8 @@ class SystemManage extends ManagePluginBase
         $path = base_path('.env');
 
         if (file_exists($path)) {
+            $smtp_settings = $this->getSmtpSettings();
+
             if (preg_match('/MAIL_FROM_ADDRESS=null/', file_get_contents($path))) {
                 file_put_contents($path, str_replace('MAIL_FROM_ADDRESS=null', "MAIL_FROM_ADDRESS={$request->mail_from_address}", file_get_contents($path)));
             } else {
@@ -292,23 +295,23 @@ class SystemManage extends ManagePluginBase
             file_put_contents($path, str_replace('MAIL_FROM_NAME=' . config('mail.from.name'), "MAIL_FROM_NAME=\"{$request->mail_from_name}\"", file_get_contents($path)));
             file_put_contents($path, str_replace('MAIL_FROM_NAME="' . config('mail.from.name') . '"', "MAIL_FROM_NAME=\"{$request->mail_from_name}\"", file_get_contents($path)));
 
-            file_put_contents($path, str_replace('MAIL_HOST=' . config('mail.host'), "MAIL_HOST={$request->mail_host}", file_get_contents($path)));
-            file_put_contents($path, str_replace('MAIL_PORT=' . config('mail.port'), "MAIL_PORT={$request->mail_port}", file_get_contents($path)));
+            file_put_contents($path, str_replace('MAIL_HOST=' . $smtp_settings['host'], "MAIL_HOST={$request->mail_host}", file_get_contents($path)));
+            file_put_contents($path, str_replace('MAIL_PORT=' . $smtp_settings['port'], "MAIL_PORT={$request->mail_port}", file_get_contents($path)));
 
             if (preg_match('/MAIL_USERNAME=null/', file_get_contents($path))) {
                 file_put_contents($path, str_replace('MAIL_USERNAME=null', "MAIL_USERNAME={$request->mail_username}", file_get_contents($path)));
             } else {
-                file_put_contents($path, str_replace('MAIL_USERNAME=' . config('mail.username'), "MAIL_USERNAME={$request->mail_username}", file_get_contents($path)));
+                file_put_contents($path, str_replace('MAIL_USERNAME=' . $smtp_settings['username'], "MAIL_USERNAME={$request->mail_username}", file_get_contents($path)));
             }
             if (preg_match('/MAIL_PASSWORD=null/', file_get_contents($path))) {
                 file_put_contents($path, str_replace('MAIL_PASSWORD=null', "MAIL_PASSWORD={$request->mail_password}", file_get_contents($path)));
             } else {
-                file_put_contents($path, str_replace('MAIL_PASSWORD=' . config('mail.password'), "MAIL_PASSWORD={$request->mail_password}", file_get_contents($path)));
+                file_put_contents($path, str_replace('MAIL_PASSWORD=' . $smtp_settings['password'], "MAIL_PASSWORD={$request->mail_password}", file_get_contents($path)));
             }
             if (preg_match('/MAIL_ENCRYPTION=null/', file_get_contents($path))) {
                 file_put_contents($path, str_replace('MAIL_ENCRYPTION=null', "MAIL_ENCRYPTION={$request->mail_encryption}", file_get_contents($path)));
             } else {
-                file_put_contents($path, str_replace('MAIL_ENCRYPTION=' . config('mail.encryption'), "MAIL_ENCRYPTION={$request->mail_encryption}", file_get_contents($path)));
+                file_put_contents($path, str_replace('MAIL_ENCRYPTION=' . $smtp_settings['encryption'], "MAIL_ENCRYPTION={$request->mail_encryption}", file_get_contents($path)));
             }
         }
 
@@ -317,6 +320,19 @@ class SystemManage extends ManagePluginBase
         Artisan::call('config:clear');
 
         return redirect("/manage/system/mail")->with('flash_message', '更新しました。');
+    }
+
+    /**
+     * 2系のSMTP設定を優先し、キーがない場合は1系の設定を使う。
+     */
+    private function getSmtpSettings(): array
+    {
+        $settings = [];
+        foreach (['host', 'port', 'username', 'password', 'encryption'] as $key) {
+            $settings[$key] = config("mail.mailers.smtp.{$key}", config("mail.{$key}"));
+        }
+
+        return $settings;
     }
 
     /**
