@@ -236,6 +236,7 @@ class SystemManage extends ManagePluginBase
             "plugin_name"        => "system",
             "mail_auth_method"   => $mail_auth_method,
             "oauth2_configs"     => $oauth2_configs,
+            "smtp_settings"      => $this->getSmtpSettings(),
             "is_oauth2_connected" => $this->getMs365MailOauth2Service()->isConnected(),
         ]);
     }
@@ -292,24 +293,23 @@ class SystemManage extends ManagePluginBase
             file_put_contents($path, str_replace('MAIL_FROM_NAME=' . config('mail.from.name'), "MAIL_FROM_NAME=\"{$request->mail_from_name}\"", file_get_contents($path)));
             file_put_contents($path, str_replace('MAIL_FROM_NAME="' . config('mail.from.name') . '"', "MAIL_FROM_NAME=\"{$request->mail_from_name}\"", file_get_contents($path)));
 
-            file_put_contents($path, str_replace('MAIL_HOST=' . config('mail.host'), "MAIL_HOST={$request->mail_host}", file_get_contents($path)));
-            file_put_contents($path, str_replace('MAIL_PORT=' . config('mail.port'), "MAIL_PORT={$request->mail_port}", file_get_contents($path)));
-
-            if (preg_match('/MAIL_USERNAME=null/', file_get_contents($path))) {
-                file_put_contents($path, str_replace('MAIL_USERNAME=null', "MAIL_USERNAME={$request->mail_username}", file_get_contents($path)));
-            } else {
-                file_put_contents($path, str_replace('MAIL_USERNAME=' . config('mail.username'), "MAIL_USERNAME={$request->mail_username}", file_get_contents($path)));
-            }
-            if (preg_match('/MAIL_PASSWORD=null/', file_get_contents($path))) {
-                file_put_contents($path, str_replace('MAIL_PASSWORD=null', "MAIL_PASSWORD={$request->mail_password}", file_get_contents($path)));
-            } else {
-                file_put_contents($path, str_replace('MAIL_PASSWORD=' . config('mail.password'), "MAIL_PASSWORD={$request->mail_password}", file_get_contents($path)));
-            }
-            if (preg_match('/MAIL_ENCRYPTION=null/', file_get_contents($path))) {
-                file_put_contents($path, str_replace('MAIL_ENCRYPTION=null', "MAIL_ENCRYPTION={$request->mail_encryption}", file_get_contents($path)));
-            } else {
-                file_put_contents($path, str_replace('MAIL_ENCRYPTION=' . config('mail.encryption'), "MAIL_ENCRYPTION={$request->mail_encryption}", file_get_contents($path)));
-            }
+            // .env の値は引用符を含むことがあるため、SMTP設定の行はキーで特定する。
+            // 文字列の空白、引用符、バックスラッシュ、変数展開の記号を値として保存する。
+            $smtp_values = [
+                'MAIL_HOST' => '"' . addcslashes((string) $request->mail_host, '\\"$') . '"',
+                'MAIL_PORT' => $request->mail_port,
+                'MAIL_USERNAME' => '"' . addcslashes((string) $request->mail_username, '\\"$') . '"',
+                'MAIL_PASSWORD' => '"' . addcslashes((string) $request->mail_password, '\\"$') . '"',
+                'MAIL_ENCRYPTION' => $request->mail_encryption,
+            ];
+            $env_content = preg_replace_callback(
+                '/^([ \t]*(?:export[ \t]+)?(MAIL_HOST|MAIL_PORT|MAIL_USERNAME|MAIL_PASSWORD|MAIL_ENCRYPTION)[ \t]*=)[^\r\n]*/m',
+                function ($matches) use ($smtp_values) {
+                    return $matches[1] . $smtp_values[$matches[2]];
+                },
+                file_get_contents($path)
+            );
+            file_put_contents($path, $env_content);
         }
 
         // .envファイルを変更したらキャッシュクリア
@@ -317,6 +317,19 @@ class SystemManage extends ManagePluginBase
         Artisan::call('config:clear');
 
         return redirect("/manage/system/mail")->with('flash_message', '更新しました。');
+    }
+
+    /**
+     * 2系のSMTP設定を優先し、キーがない場合は1系の設定を使う。
+     */
+    private function getSmtpSettings(): array
+    {
+        $settings = [];
+        foreach (['host', 'port', 'username', 'password', 'encryption'] as $key) {
+            $settings[$key] = config("mail.mailers.smtp.{$key}", config("mail.{$key}"));
+        }
+
+        return $settings;
     }
 
     /**

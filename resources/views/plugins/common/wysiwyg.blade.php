@@ -198,14 +198,17 @@
     $plugins = "plugins  : '" . $plugins . "',";
 
     // 文字サイズの選択
+    $iframe_sandbox_exclusions = explode("\n", Configs::getConfigsValue($cc_configs, 'wysiwyg_iframe_sandbox_exclusions', ''));
+    $iframe_sandbox_exclusions = array_values(array_filter($iframe_sandbox_exclusions, 'strlen'));
+
     $toolbar_fontsizeselect = '';
     if (Configs::getConfigsValue($cc_configs, 'fontsizeselect')) {
         $toolbar_fontsizeselect = '| fontsize';
     }
 
     // toolbar
-    $toolbar = "undo redo | bold italic underline strikethrough subscript superscript {$toolbar_fontsizeselect} | styles | forecolor backcolor | removeformat | table hr | numlist bullist | blockquote | alignleft aligncenter alignright alignjustify | outdent indent | link | image file media | preview | code";
-    $mobile_toolbar = "undo redo | image file media | link | code | bold italic underline strikethrough subscript superscript {$toolbar_fontsizeselect} | styles | forecolor backcolor | removeformat | table hr | numlist bullist | blockquote | alignleft aligncenter alignright alignjustify | outdent indent | preview";
+    $toolbar = "undo redo | bold italic underline strikethrough subscript superscript {$toolbar_fontsizeselect} | styles cc_icons | forecolor backcolor | removeformat | table hr | numlist bullist | blockquote | alignleft aligncenter alignright alignjustify | outdent indent | link | image file media | preview | code";
+    $mobile_toolbar = "undo redo | image file media | link | code | bold italic underline strikethrough subscript superscript {$toolbar_fontsizeselect} | styles cc_icons | forecolor backcolor | removeformat | table hr | numlist bullist | blockquote | alignleft aligncenter alignright alignjustify | outdent indent | preview";
     // 簡易テンプレート設定がない場合はボタン表示しない
     if (!empty($templates_file)) {
         $toolbar .= '| cc_template ';
@@ -297,7 +300,7 @@
     tinymce.init({
         // see) https://www.tiny.cloud/docs/tinymce/latest/content-filtering/#sandbox-iframes-exclusions
         sandbox_iframes: true,
-        // ホワイトリストにはTinyMCEのデフォルト値を設定
+        // 既定の除外先にサイト管理で設定したドメインを追加
         sandbox_iframes_exclusions: [
             'youtube.com',
             'youtu.be',
@@ -310,7 +313,8 @@
             'open.spotify.com',
             'giphy.com',
             'dai.ly',
-            'codepen.io'
+            'codepen.io',
+            ...@json($iframe_sandbox_exclusions)
         ],
         @if(isset($target_class) && $target_class)
             selector : 'textarea.{{$target_class}}',
@@ -856,6 +860,35 @@
         }),
 
         setup: function(editor) {
+            const icons = {
+                PDF: @json(url('images/icon_pdf.png')),
+                Excel: @json(url('images/icon_excel.png')),
+                Word: @json(url('images/icon_word.png')),
+                '外部サイト': @json(url('images/icon_external.png')),
+            };
+
+            editor.ui.registry.addMenuButton('cc_icons', {
+                icon: 'emoji',
+                tooltip: 'アイコン',
+                fetch: function(callback) {
+                    callback(Object.entries(icons).map(function([label, src]) {
+                        return {
+                            type: 'menuitem',
+                            text: label,
+                            onAction: function() {
+                                editor.selection.collapse(false);
+                                // リンク内にカーソルがある場合は、リンクの直後に挿入する。
+                                const link = editor.dom.getParent(editor.selection.getNode(), 'a');
+                                if (link) {
+                                    editor.selection.setCursorLocation(link.parentNode, editor.dom.nodeIndex(link) + 1);
+                                }
+                                editor.insertContent(editor.dom.createHTML('img', { src: src, alt: label }));
+                            }
+                        };
+                    }));
+                }
+            });
+
             // see) events https://www.tiny.cloud/docs/advanced/events/
             // see) editor https://www.tiny.cloud/docs/api/tinymce/tinymce.editor/
 

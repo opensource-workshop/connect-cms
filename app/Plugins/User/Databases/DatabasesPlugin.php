@@ -21,6 +21,7 @@ use App\Models\Common\BucketsRoles;
 use App\Models\Common\Frame;
 use App\Models\Common\Like;
 use App\Models\Common\LikeUser;
+use App\Models\Common\Page;
 use App\Models\Common\Uploads;
 use App\Models\User\Databases\Databases;
 use App\Models\User\Databases\DatabasesColumns;
@@ -42,9 +43,11 @@ use App\Rules\CustomValiRequiredFileKeep;
 use App\Plugins\User\UserPluginBase;
 
 use App\Utilities\Csv\CsvUtils;
+use App\Utilities\Page\CommonAreaFrames;
 use App\Utilities\Zip\UnzipUtils;
 use App\Utilities\String\StringUtils;
 
+use App\Enums\AreaType;
 use App\Enums\Bs4TextColor;
 use App\Enums\CsvCharacterCode;
 use App\Enums\DatabaseColumnType;
@@ -179,7 +182,7 @@ class DatabasesPlugin extends UserPluginBase
             )
             ->where(function ($query) {
                 // 権限によって表示する記事を絞る
-                $query = $this->appendAuthWhereBase($query, 'databases_inputs');
+                $query = $this->appendDatabaseVisibility($query);
             })
             ->whereExists(function ($query) {
                 $query->select(DB::raw(1))
@@ -201,7 +204,186 @@ class DatabasesPlugin extends UserPluginBase
         return $this->post;
     }
 
+    /**
+     * 添付ファイルの配信を、紐づくレコードの閲覧権限で制御する。
+     */
+    public static function canDownloadAttachment($request, Uploads $upload, ?Page $upload_page, ?Collection $upload_page_tree): array
+    {
+        $denied = [false, '対象ファイルに対する権限なし'];
+
+        // 投稿に紐づく前の一時ファイルは UploadController で所有者を確認する。
+        if ($upload->temporary_flag == 1) {
+            return [true, 'OK'];
+        }
+
+        if (!$upload_page) {
+            return $denied;
+        }
+
+        $plugin = new self();
+        $records = $plugin->getAttachmentRecords($upload);
+        $upload_page_tree = $upload_page->getPageTreeByGoingBackParent($upload_page_tree);
+        $frames_by_page = $plugin->getAttachmentFramesByPage($records, $upload_page);
+
+        return $plugin->hasViewableAttachmentRecord($request, $records, $frames_by_page, $upload_page, $upload_page_tree)
+            ? [true, 'OK']
+            : $denied;
+    }
+
     /* private関数 */
+
+    /**
+     * 添付IDを参照するレコードIDをバケツごとに一度だけ取得する。
+     */
+    private function getAttachmentRecords(Uploads $upload): Collection
+    {
+        return DatabasesInputs::query()
+            ->join('databases_input_cols', 'databases_input_cols.databases_inputs_id', '=', 'databases_inputs.id')
+            ->join('databases_columns', function ($join) {
+                $join->on('databases_columns.id', '=', 'databases_input_cols.databases_columns_id')
+                    ->on('databases_columns.databases_id', '=', 'databases_inputs.databases_id');
+            })
+            ->join('databases', 'databases.id', '=', 'databases_inputs.databases_id')
+            ->whereIn('databases_columns.column_type', [DatabaseColumnType::file, DatabaseColumnType::image, DatabaseColumnType::video])
+            ->where('databases_input_cols.value', (string) $upload->id)
+            ->toBase()
+            ->get(['databases_inputs.id', 'databases.bucket_id'])
+            ->groupBy('bucket_id');
+    }
+
+    /**
+     * 対象データベースの配置先フレームをページごとにまとめる。
+     */
+    private function getAttachmentFramesByPage(Collection $records, Page $upload_page): Collection
+    {
+        $frames_by_page = Frame::with('page')
+            ->where('plugin_name', 'databases')
+            ->whereIn('bucket_id', $records->keys())
+            ->get()
+            ->toBase()
+            ->groupBy('page_id');
+
+        // アップロード元ページでは、共通エリアを継承しているフレームも候補にする。
+        $common_area_frames = $frames_by_page->collapse()->filter(function ($frame) {
+            return (int)$frame->area_id !== AreaType::main;
+        });
+        $local_main_frames = $frames_by_page->get($upload_page->id, collect())->filter(function ($frame) {
+            return (int)$frame->area_id === AreaType::main;
+        });
+        $frames_by_page->put($upload_page->id, $local_main_frames->concat($common_area_frames));
+
+        return $frames_by_page;
+    }
+
+    /**
+     * 閲覧できる配置先で、添付先レコードの公開状態と編集権限を確認する。
+     */
+    private function hasViewableAttachmentRecord(
+        $request,
+        Collection $records,
+        Collection $frames_by_page,
+        Page $upload_page,
+        Collection $upload_page_tree
+    ): bool {
+        $original_page = $request->attributes->get('page');
+        $original_page_tree = $request->attributes->get('page_tree');
+
+        try {
+            foreach ($frames_by_page as $page_id => $frames) {
+                if ($upload_page->id == $page_id) {
+                    // アップロード元ページの閲覧権限は UploadController で確認済み。
+                    $page = $upload_page;
+                    $page_tree = $upload_page_tree;
+                } else {
+                    $page = $frames->first()->page;
+                    $page_tree = $this->getViewableAttachmentPageTree($request, $page);
+                    if (!$page_tree) {
+                        continue;
+                    }
+                }
+
+                $request->attributes->set('page', $page);
+                $request->attributes->set('page_tree', $page_tree);
+
+                $common_areas = new CommonAreaFrames($page);
+                $effective_frames_by_area = [];
+                foreach ($frames as $frame) {
+                    $area_id = (int)$frame->area_id;
+                    if ($area_id !== AreaType::main) {
+                        $effective_frames_by_area[$area_id] = $effective_frames_by_area[$area_id]
+                            ?? $common_areas->getEffectiveCommonAreaFrames($page_tree, $area_id)->pluck('id');
+
+                        if (!$effective_frames_by_area[$area_id]->contains($frame->id)) {
+                            continue;
+                        }
+                    }
+
+                    if (!$frame->isVisible($page, Auth::user()) || $frame->isInvisiblePrivateFrame()) {
+                        continue;
+                    }
+
+                    $this->frame = $frame;
+                    $this->buckets = $this->getBuckets($frame->id);
+                    $frame_records = DatabasesInputs::whereIn('id', $records->get($frame->bucket_id)->pluck('id'));
+                    if ($this->buckets && $this->appendDatabaseVisibility($frame_records)->exists()) {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        } finally {
+            $request->attributes->set('page', $original_page);
+            $request->attributes->set('page_tree', $original_page_tree);
+        }
+    }
+
+    /**
+     * 配置先ページを閲覧できる場合に、権限判定に使うページツリーを返す。
+     */
+    private function getViewableAttachmentPageTree($request, ?Page $page): ?Collection
+    {
+        if (!$page) {
+            return null;
+        }
+
+        $page_tree = Page::reversed()->ancestorsAndSelf($page->id);
+        if (!$page->isVisibleAncestorsAndSelf($page_tree) || $page->isRequestPassword($request, clone $page_tree)) {
+            return null;
+        }
+
+        return $page->getPageTreeByGoingBackParent($page_tree);
+    }
+
+    /**
+     * 公開終了後のレコードは、このデータベースで編集できる範囲に絞る。
+     */
+    private function appendDatabaseVisibility($query)
+    {
+        $query = $this->appendAuthWhereBase($query, 'databases_inputs');
+
+        // 編集権限はバケツとフレーム単位で異なるため、既存の権限判定を使う。
+        $can_update = $this->isCan('posts.update', null, $this->frame->plugin_name, $this->buckets, $this->frame);
+        if ($can_update) {
+            // 作成者のいない既存レコードを想定し、他人のレコードも編集できるか判定する。
+            $other_post = new DatabasesInputs();
+            $other_post->id = -1;
+            if ($this->isCan('posts.update', $other_post, $this->frame->plugin_name, $this->buckets, $this->frame)) {
+                return $query;
+            }
+        }
+
+        $now = Carbon::now();
+
+        return $query->where(function ($query) use ($can_update, $now) {
+            $query->whereNull('databases_inputs.expires_at')
+                ->orWhere('databases_inputs.expires_at', '>', $now);
+
+            if ($can_update) {
+                $query->orWhere('databases_inputs.created_id', Auth::id());
+            }
+        });
+    }
 
     /**
      *  データ取得
@@ -502,7 +684,7 @@ class DatabasesPlugin extends UserPluginBase
             }
 
             // 権限によって表示する記事を絞る
-            $inputs_query = $this->appendAuthWhereBase($inputs_query, 'databases_inputs');
+            $inputs_query = $this->appendDatabaseVisibility($inputs_query);
 
             // 権限によって非表示columのdatabases_columns_id配列を取得する
             $hide_columns_ids = (new DatabasesTool())->getHideColumnsIds($columns, 'list_detail_display_flag');
@@ -864,7 +1046,7 @@ class DatabasesPlugin extends UserPluginBase
 
             //  絞り込み項目の登録済み件数を表示する(beta)
             if (config('connect.DATABASES_SHOW_SEARCH_COLUMN_COUNT')) {
-                $all_databases_inputs = $this->appendAuthWhereBase(DatabasesInputs::where('databases_id', $database->id), 'databases_inputs')->get();
+                $all_databases_inputs = $this->appendDatabaseVisibility(DatabasesInputs::where('databases_id', $database->id))->get();
                 $columns_selects = $this->setColumnsSelectsRegisteredCount($columns_selects, $all_databases_inputs);
             }
 
@@ -1296,9 +1478,9 @@ class DatabasesPlugin extends UserPluginBase
             $validator_rule[] = 'min:' . $databases_column->rule_min;
         }
         // ～日以降を許容
-        if ($databases_column->rule_date_after_equal) {
-            $comparison_date = Carbon::now()->addDay($databases_column->rule_date_after_equal)->databaseat('Y/m/d');
-            $validator_rule[] = 'after_or_equal:' . $comparison_date;
+        $minimum_date = $databases_column->getMinimumInputDate();
+        if ($minimum_date !== null) {
+            $validator_rule[] = 'after_or_equal:' . $minimum_date->format('Y/m/d');
         }
         // 日付チェック
         if ($databases_column->column_type == DatabaseColumnType::date) {
@@ -1389,16 +1571,33 @@ class DatabasesPlugin extends UserPluginBase
     /**
      * 登録・更新入力のバリデーションルールを組み立てる
      */
-    private function getInputValidatorArray($databases_columns, bool $confirmed_file_id = false)
+    private function getInputValidatorArray($databases_columns, $page_id = null, $record_id = null)
     {
         $validator_array = array('column' => array(), 'message' => array());
 
         foreach ($databases_columns as $databases_column) {
-            if ($confirmed_file_id && DatabasesColumns::isFileColumnType($databases_column->column_type)) {
+            if ($page_id !== null && DatabasesColumns::isFileColumnType($databases_column->column_type)) {
                 $validator_rule = [];
                 $validator_rule[] = $databases_column->required ? 'required' : 'nullable';
                 $validator_rule[] = 'integer';
-                $validator_rule[] = Rule::exists('uploads', 'id')->where('plugin_name', 'databases');
+                // 本人がこのページで一時保存した添付か、編集中の同じ項目の既存添付だけを許可する。
+                $validator_rule[] = Rule::exists('uploads', 'id')
+                    ->where('plugin_name', 'databases')
+                    ->where(function ($query) use ($page_id, $record_id, $databases_column) {
+                        $query->where(function ($temporary) use ($page_id) {
+                            $temporary->where('temporary_flag', 1)
+                                ->where('created_id', Auth::id())
+                                ->where('page_id', $page_id);
+                        });
+                        if ($record_id) {
+                            $query->orWhereExists(function ($existing) use ($record_id, $databases_column) {
+                                $existing->selectRaw('1')->from('databases_input_cols')
+                                    ->where('databases_inputs_id', $record_id)
+                                    ->where('databases_columns_id', $databases_column->id)
+                                    ->whereRaw('databases_input_cols.value = CAST(uploads.id AS CHAR)');
+                            });
+                        }
+                    });
                 $validator_array['column']['databases_columns_value.' . $databases_column->id] = $validator_rule;
                 $validator_array['message']['databases_columns_value.' . $databases_column->id] = $databases_column->column_name;
                 continue;
@@ -1603,6 +1802,7 @@ class DatabasesPlugin extends UserPluginBase
                         'plugin_name'          => 'databases',
                         'page_id'              => $page_id,
                         'temporary_flag'       => 1,
+                        'check_method'         => 'canDownloadAttachment',
                         'created_id'           => Auth::user()->id,
                     ]);
 
@@ -1664,7 +1864,7 @@ class DatabasesPlugin extends UserPluginBase
         $databases_columns = $this->removeRegistEditHideColumns($all_databases_columns);
 
         // publicStoreは確認画面で一時保存したファイルIDを受け取るため、ファイル系はアップロードIDとして検証する。
-        $validator_array = $this->getInputValidatorArray($databases_columns, true);
+        $validator_array = $this->getInputValidatorArray($databases_columns, $page_id, $id);
         $this->normalizeInputRequest($request, $databases_columns);
 
         // 項目のエラーチェック。publicConfirmを経由しない直接POSTでも同じ検証を行う。
@@ -1785,9 +1985,12 @@ class DatabasesPlugin extends UserPluginBase
                 $databases_input_cols->value = $value;
                 $databases_input_cols->save();
 
-                // ファイルタイプがファイル系の場合は、uploads テーブルの一時フラグを更新
-                if (DatabasesColumns::isFileColumnType($databases_column->column_type)) {
-                    $uploads_count = Uploads::where('id', $value)->update(['temporary_flag' => 0]);
+                // 更新前に一時保存した添付にも、確定と同時に公開期間の判定を適用する。
+                if (DatabasesColumns::isFileColumnType($databases_column->column_type) && !empty($value)) {
+                    Uploads::whereKey($value)->where('plugin_name', 'databases')->update([
+                        'temporary_flag' => 0,
+                        'check_method' => DB::raw("COALESCE(check_method, 'canDownloadAttachment')"),
+                    ]);
                 }
             }
         }
@@ -2842,7 +3045,7 @@ class DatabasesPlugin extends UserPluginBase
             $validator_attributes['rule_word_count'] = '入力最大文字数';
         }
         // ～日以降許容を指定時、入力値が数値であるかチェック
-        if ($request->rule_date_after_equal) {
+        if ($request->rule_date_after_equal !== null && $request->rule_date_after_equal !== '') {
             $validator_values['rule_date_after_equal'] = [
                 'numeric',
             ];
@@ -3559,7 +3762,7 @@ class DatabasesPlugin extends UserPluginBase
         }
 
         // データ項目のエラーチェック
-        $error_msgs = $this->checkCvslines($fp, $databases_columns, $id, $file_extension, $unzip_dir_full_path);
+        [$error_msgs, $referenced_upload_paths] = $this->checkCvslines($fp, $databases_columns, $id, $file_extension, $csv_full_path);
         if (!empty($error_msgs)) {
             // 一時ファイルの削除
             fclose($fp);
@@ -3570,25 +3773,13 @@ class DatabasesPlugin extends UserPluginBase
         }
 
         if ($file_extension == 'zip') {
-            // １．全ファイルアップロード
-            //     uploadsフォルダを全アップロード、変数にアップロードIDもつ
-            //     使われないファイルがアップロードされる事もあるが、temporary_flag = 1で残るので後から判別可能（今後ファイルクリーアップ作って綺麗にする方向かなぁ）
-
-            // パターンにマッチするパス名を探す。
-            // $unzip_uploads_full_paths = glob($unzip_dir_full_path . "database/uploads/*");
-            $unzip_uploads_full_paths = glob($unzip_dir_full_path . "*/uploads/*");
-            // Log::debug(var_export($unzip_uploads_full_paths, true));
+            // CSVから参照される添付だけを保存する。未使用ファイルは展開先の削除時に破棄する。
             $filesystem = new Filesystem();
 
             // アップロードしたzipのアップロードファイル
-            // $unzip_uploadeds = [
-            //     991 => 'uploads/filename1.jpg',
-            //     992 => 'uploads/filename2.jpg',
-            //     993 => 'uploads/filename3.jpg',
-            // ];
             $unzip_uploadeds = [];
 
-            foreach ($unzip_uploads_full_paths as $unzip_uploads_full_path) {
+            foreach ($referenced_upload_paths as $relative_path => $unzip_uploads_full_path) {
                 // uploads テーブルに情報追加、ファイルのid を取得する
                 $upload = Uploads::create([
                     // 'client_original_name' => $request->file($req_filename)->getClientOriginalName(),
@@ -3602,6 +3793,7 @@ class DatabasesPlugin extends UserPluginBase
                     'plugin_name'          => 'databases',
                     'page_id'              => $page_id,
                     'temporary_flag'       => 1,
+                    'check_method'         => 'canDownloadAttachment',
                     'created_id'           => Auth::user()->id,
                 ]);
                 // Log::debug(var_export($filesystem->mimeType($unzip_uploads_full_path), true));
@@ -3634,7 +3826,7 @@ class DatabasesPlugin extends UserPluginBase
                 $unzip_extension = $filesystem->extension($unzip_uploads_full_path) ? '.'.$filesystem->extension($unzip_uploads_full_path) : '';
                 $filesystem->move($unzip_uploads_full_path, storage_path('app/') . $directory . '/' . $upload->id . $unzip_extension);
 
-                $unzip_uploadeds[$upload->id] = 'uploads/' . $filesystem->basename($unzip_uploads_full_path);
+                $unzip_uploadeds[$relative_path] = $upload->id;
             }
         }
 
@@ -3692,43 +3884,7 @@ class DatabasesPlugin extends UserPluginBase
                             // ファイルタイプ
                             if (DatabasesColumns::isFileColumnType($databases_columns[$col]->column_type)) {
                                 // パスをアップロードIDに書き換える。
-                                $csv_column = array_search($csv_column, $unzip_uploadeds);
-                                $csv_column = $csv_column === false ? null : $csv_column;
-
-                                if (!empty($databases_inputs_id)) {
-                                    // 更新
-
-                                    // アップロードIDあり
-                                    if ($csv_column) {
-                                        // Uploadファイル削除
-                                        // Uploadデータ削除
-                                        // ファイル系データ削除
-
-                                        // 削除するファイル情報が入っている詳細データの特定
-                                        $del_databases_input_cols = DatabasesInputCols::where('databases_inputs_id', $databases_inputs_id)
-                                                                                    ->where('databases_columns_id', $databases_columns[$col]->id)
-                                                                                    ->first();
-                                        // ファイルが添付されていた場合
-                                        if ($del_databases_input_cols && $del_databases_input_cols->value) {
-                                            // 削除するファイルデータ
-                                            $delete_upload = Uploads::find($del_databases_input_cols->value);
-
-                                            // ファイルの削除
-                                            if ($delete_upload) {
-                                                $directory = $this->getDirectory($delete_upload->id);
-                                                Storage::delete($directory . '/' . $delete_upload->id . '.' .$delete_upload->extension);
-
-                                                // データベースの削除
-                                                $delete_upload->delete();
-                                            }
-                                        }
-
-                                        // DatabasesInputColsのデータありのファイルタイプは、ここで消す
-                                        DatabasesInputCols::where('databases_inputs_id', $databases_inputs_id)
-                                                            ->where('databases_columns_id', $databases_columns[$col]->id)
-                                                            ->delete();
-                                    }
-                                }
+                                $csv_column = $unzip_uploadeds[$csv_column] ?? null;
                             }
                         }
                         // 複数選択型
@@ -3826,34 +3982,11 @@ class DatabasesPlugin extends UserPluginBase
                         continue;
                     }
 
-                    // ファイルタイプ
-                    if (DatabasesColumns::isFileColumnType($databases_columns[$col]->column_type)) {
-                        if ($file_extension == 'csv') {
-                            if (empty($databases_inputs_id)) {
-                                // 登録: ファイルなしは既に$csv_columnにnullをセット済みのため、何もしない.（nullだとno_image画像が表示される）
-                                // $csv_column = null;
-                            } else {
-                                // 更新
-                                // 空(null)は、データを消さずに残してあるため、continue で何も処理させない
-                                continue;
-                            }
-                        } elseif ($file_extension == 'zip') {
-                            if (empty($databases_inputs_id)) {
-                                // 登録: ファイルなしは既に$csv_columnにnullをセット済みのため、何もしない.（nullだとno_image画像が表示される）
-                                // $csv_column = null;
-                            } else {
-                                // 更新
-                                if (empty($csv_column)) {
-                                    // 空(null)は、データを消さずに残してあるため、continue で何も処理させない
-                                    continue;
-                                } else {
-                                    // データありは、新しいアップロードIDが格納されているため、そのまま登録させる。
-                                    // uploads テーブルの一時フラグを更新
-                                    // $uploads_count = Uploads::where('id', $value)->update(['temporary_flag' => 0]);
-                                    $uploads_count = Uploads::where('id', $csv_column)->update(['temporary_flag' => 0]);
-                                }
-                            }
-                        }
+                    $is_file_column = DatabasesColumns::isFileColumnType($databases_columns[$col]->column_type);
+                    if ($is_file_column && !empty($databases_inputs_id)
+                        && ($file_extension == 'csv' || ($file_extension == 'zip' && empty($csv_column)))) {
+                        // 更新時に新しい添付がなければ、既存の添付を残す。
+                        continue;
                     }
 
                     // change: データ登録フラグ（data_save_flag）は、フォームの名残で残っているだけのため、フラグ見ないようする
@@ -3864,7 +3997,11 @@ class DatabasesPlugin extends UserPluginBase
                     $databases_input_cols->databases_columns_id = $databases_columns[$col]['id'];
                     // $databases_input_cols->value = $value;
                     $databases_input_cols->value = $csv_column;
-                    $databases_input_cols->save();
+                    if ($is_file_column && $file_extension == 'zip' && !empty($csv_column)) {
+                        $this->saveImportedAttachment($databases_input_cols);
+                    } else {
+                        $databases_input_cols->save();
+                    }
                     // }
                 }
             }
@@ -3880,6 +4017,38 @@ class DatabasesPlugin extends UserPluginBase
         $request->flash_message = 'インポートしました。';
 
         // redirect_path指定して自動遷移するため、returnで表示viewの指定不要。
+    }
+
+    /**
+     * ZIP添付の差し替えと確定をまとめて保存し、参照されなくなった旧ファイルを削除する。
+     */
+    private function saveImportedAttachment(DatabasesInputCols $input_col): void
+    {
+        $old_upload = DB::transaction(function () use ($input_col) {
+            // 同じレコードへの複数の取込で旧添付の取得と更新が競合しないようにする。
+            DatabasesInputs::whereKey($input_col->databases_inputs_id)->lockForUpdate()->firstOrFail();
+
+            $old_columns = DatabasesInputCols::where('databases_inputs_id', $input_col->databases_inputs_id)
+                ->where('databases_columns_id', $input_col->databases_columns_id);
+            $old_upload_id = $old_columns->value('value');
+
+            $old_columns->delete();
+            $input_col->save();
+            Uploads::whereKey($input_col->value)->update(['temporary_flag' => 0]);
+
+            $old_upload = $old_upload_id ? Uploads::find($old_upload_id) : null;
+            if ($old_upload && $this->getAttachmentRecords($old_upload)->isEmpty()) {
+                $old_upload->delete();
+                return $old_upload;
+            }
+
+            return null;
+        });
+
+        if ($old_upload) {
+            $extension = $old_upload->extension ? '.' . $old_upload->extension : '';
+            Storage::delete($this->getDirectory($old_upload->id) . '/' . $old_upload->id . $extension);
+        }
     }
 
     /**
@@ -3921,7 +4090,7 @@ class DatabasesPlugin extends UserPluginBase
     /**
      * CSVデータ行チェック
      */
-    private function checkCvslines($fp, $databases_columns, $databases_id, $file_extension, $unzip_dir_full_path)
+    private function checkCvslines($fp, $databases_columns, $databases_id, $file_extension, $csv_full_path)
     {
         $messages = [];
         $rules = [];
@@ -4006,17 +4175,12 @@ class DatabasesPlugin extends UserPluginBase
 
         $filesystem = new Filesystem();
         $unzip_uploads_full_paths2 = [];
-        // $unzip_uploads_full_paths2 = [
-        //     'uploads/MP4_test_movie.mp4' => 'C:\\connect-cms\\htdocs\\storage\\app/tmp/database/5f5731f7d3ac92.19491258/database/uploads/MP4_test_movie.mp4',
-        //     'uploads/file2.jpg' => 'C:\\connect-cms\\htdocs\\storage\\app/tmp/database/5f5731f7d3ac92.19491258/database/uploads/file2.jpg'
-        // ];
+        $referenced_upload_paths = [];
 
-        if ($file_extension == 'zip') {
-            // パターンにマッチするパス名を探す。
-            $unzip_uploads_full_paths = glob($unzip_dir_full_path . "*/uploads/*");
-
-            foreach ($unzip_uploads_full_paths as $unzip_uploads_full_path) {
-                $unzip_uploads_full_paths2['uploads/' . $filesystem->basename($unzip_uploads_full_path)] = $unzip_uploads_full_path;
+        $uploads_directory = dirname($csv_full_path) . '/uploads';
+        if ($file_extension == 'zip' && $filesystem->isDirectory($uploads_directory)) {
+            foreach ($filesystem->files($uploads_directory) as $file) {
+                $unzip_uploads_full_paths2['uploads/' . $file->getFilename()] = $file->getPathname();
             }
         }
 
@@ -4049,7 +4213,8 @@ class DatabasesPlugin extends UserPluginBase
                             if (DatabasesColumns::isFileColumnType($databases_columns[$col]->column_type)) {
                                 // バリデーションのためだけに、一時的にパスをフルパスに書き換える。
                                 if (isset($unzip_uploads_full_paths2[$csv_column])) {
-                                    $csv_column = $unzip_uploads_full_paths2[$csv_column];
+                                    $referenced_upload_paths[$csv_column] = $unzip_uploads_full_paths2[$csv_column];
+                                    $csv_column = $referenced_upload_paths[$csv_column];
                                 } else {
                                     // 対応するパスが無いため、エラー
                                     $csv_column = null;
@@ -4103,7 +4268,7 @@ class DatabasesPlugin extends UserPluginBase
             $line_count++;
         }
 
-        return $errors;
+        return [$errors, $referenced_upload_paths];
     }
 
     /**
@@ -4420,6 +4585,8 @@ AND databases_inputs.posted_at <= NOW()
         $return[] = $inputs_query;
         $return[] = 'show_page_frame_post';
         $return[] = '/plugin/databases/detail';
+
+        $return[] = true; // 新着情報の共通カテゴリ絞り込みに対応
 
         return $return;
     }
@@ -4746,7 +4913,7 @@ AND databases_inputs.posted_at <= NOW()
 
         // 閲覧権限のある投稿のみいいねできる
         $inputs_query = DatabasesInputs::where('id', $id)->where('databases_id', $database->id);
-        $inputs_query = $this->appendAuthWhereBase($inputs_query, 'databases_inputs');
+        $inputs_query = $this->appendDatabaseVisibility($inputs_query);
         if (!$inputs_query->exists()) {
             abort(404);
         }

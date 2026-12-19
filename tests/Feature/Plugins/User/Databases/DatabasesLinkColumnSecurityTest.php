@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Plugins\User\Databases;
 
+use App\Enums\CsvCharacterCode;
 use App\Enums\DatabaseColumnType;
 use App\Enums\StatusType;
 use App\Models\Common\Buckets;
@@ -16,11 +17,15 @@ use App\Models\User\Databases\DatabasesInputs;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\File;
+use RuntimeException;
 use Tests\Feature\Plugins\User\DefaultBucketRolesFeatureTestTrait;
 use Tests\TestCase;
+use ZipArchive;
 
 /**
- * データベースのリンク型カラムに対する保存時検証と表示時エスケープを検証する。
+ * データベースのリンク型・添付型カラムの保存と公開時の動作を検証する。
  *
  * 公開ページに保存されるリンク値が、確認画面経由・直接保存経由のどちらでも
  * URLとして制限され、既存の不正値もHTMLとして実行されないことを守る。
@@ -152,6 +157,7 @@ class DatabasesLinkColumnSecurityTest extends TestCase
             'plugin_name' => 'databases',
             'page_id' => $page->id,
             'temporary_flag' => 1,
+            'created_id' => $admin->id,
         ]);
 
         $response = $this->actingAs($admin)->post(
@@ -191,6 +197,105 @@ class DatabasesLinkColumnSecurityTest extends TestCase
         $this->assertDatabaseMissing('databases_input_cols', [
             'databases_columns_id' => $column->id,
         ]);
+    }
+
+    /**
+     * ZIP取込ではCSVと同じフォルダの添付を確定し、差し替えに失敗した場合は既存の添付を残す。
+     */
+    public function testZipImportStoresOnlyAttachedFiles(): void
+    {
+        if (!class_exists(ZipArchive::class)) {
+            $this->markTestSkipped('ZIP取込には ZipArchive が必要です。');
+        }
+
+        $admin = $this->createContentAdminUser();
+        [$page, $frame, $column] = $this->createDatabaseSetup(DatabaseColumnType::file);
+        $storage_path = storage_path();
+        $test_storage = sys_get_temp_dir() . '/' . uniqid('databases-zip-', true);
+        File::makeDirectory($test_storage);
+        $this->app->useStoragePath($test_storage);
+        config(['filesystems.default' => 'local', 'filesystems.disks.local.root' => storage_path('app')]);
+
+        try {
+            $import = function (string $filename, string $contents, string $record_id = '') use ($admin, $page, $frame, $column) {
+                $zip_path = storage_path($filename . '.zip');
+                $zip = new ZipArchive();
+                $this->assertTrue($zip->open($zip_path, ZipArchive::CREATE));
+                $zip->addFromString(
+                    'database/data.csv',
+                    "id,{$column->column_name},公開日時,表示順,公開終了日時\n{$record_id},uploads/{$filename},2026/6/18 10:00,1,\n"
+                );
+                $zip->addFromString('database/uploads/' . $filename, $contents);
+                $zip->addFromString('database/uploads/unused.txt', 'unused');
+                $zip->addFromString('other/uploads/' . $filename, 'different file');
+                $this->assertTrue($zip->close());
+
+                return $this->actingAs($admin)->post(
+                    "/redirect/plugin/databases/uploadCsv/{$page->id}/{$frame->id}/{$column->databases_id}",
+                    [
+                        'databases_csv' => new UploadedFile($zip_path, 'import.zip', null, null, true),
+                        'character_code' => CsvCharacterCode::utf_8,
+                        'redirect_path' => url("/plugin/databases/import/{$page->id}/{$frame->id}/{$column->databases_id}"),
+                    ]
+                );
+            };
+
+            $import('attached.txt', 'attached')->assertRedirect()->assertSessionHasNoErrors();
+
+            $attached = Uploads::where('client_original_name', 'attached.txt')->firstOrFail();
+            $this->assertDatabaseHas('databases_input_cols', [
+                'databases_columns_id' => $column->id,
+                'value' => (string) $attached->id,
+            ]);
+            $this->assertDatabaseHas('uploads', ['id' => $attached->id, 'temporary_flag' => 0]);
+            $this->assertDatabaseMissing('uploads', ['client_original_name' => 'unused.txt']);
+            $stored_files = File::allFiles(storage_path('app'));
+            $this->assertCount(1, $stored_files);
+            $this->assertSame($attached->id . '.txt', $stored_files[0]->getFilename());
+
+            $original_path = $stored_files[0]->getPathname();
+            $this->assertSame('attached', File::get($original_path));
+
+            $input = DatabasesInputCols::where('databases_columns_id', $column->id)->firstOrFail();
+            $record_id = (string) $input->databases_inputs_id;
+            $save_failure = new RuntimeException('添付の紐づけ保存に失敗しました。');
+            $reject_save = true;
+            Event::listen('eloquent.creating: ' . DatabasesInputCols::class, function () use (&$reject_save, $save_failure) {
+                if ($reject_save) {
+                    throw $save_failure;
+                }
+            });
+
+            $this->withoutExceptionHandling();
+            try {
+                $import('failed.txt', 'failed replacement', $record_id);
+                $this->fail('添付の保存エラーが発生しませんでした。');
+            } catch (RuntimeException $exception) {
+                $this->assertSame($save_failure, $exception);
+            }
+
+            $this->assertDatabaseHas('databases_input_cols', ['id' => $input->id, 'value' => (string) $attached->id]);
+            $this->assertDatabaseHas('uploads', ['id' => $attached->id, 'temporary_flag' => 0]);
+            $this->assertSame('attached', File::get($original_path));
+
+            $reject_save = false;
+            $import('replacement.txt', 'replacement', $record_id)->assertRedirect()->assertSessionHasNoErrors();
+            $replacement = Uploads::where('client_original_name', 'replacement.txt')->firstOrFail();
+            $this->assertDatabaseHas('databases_input_cols', [
+                'databases_inputs_id' => $record_id,
+                'databases_columns_id' => $column->id,
+                'value' => (string) $replacement->id,
+            ]);
+            $this->assertDatabaseHas('uploads', ['id' => $replacement->id, 'temporary_flag' => 0]);
+            $this->assertDatabaseMissing('uploads', ['id' => $attached->id]);
+            $this->assertFileDoesNotExist($original_path);
+
+            auth()->logout();
+            $this->get("/file/{$replacement->id}")->assertOk();
+        } finally {
+            $this->app->useStoragePath($storage_path);
+            File::deleteDirectory($test_storage);
+        }
     }
 
     /**

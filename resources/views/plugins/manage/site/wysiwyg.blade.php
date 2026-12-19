@@ -9,7 +9,7 @@
 @section('manage_content')
 
 {{-- WYSIWYG 呼び出し --}}
-@include('plugins.common.wysiwyg', ['readonly' => 1, 'height' => 150])
+@include('plugins.common.wysiwyg', ['readonly' => 1, 'height' => 150, 'target_class' => 'wysiwyg-preview'])
 
 <div class="card">
     <div class="card-header p-0">
@@ -38,7 +38,7 @@
             <label class="col-form-label">現在のWYSIWYG</label>
             <div class="card border-info">
                 <div class="card-body">
-                    <textarea></textarea>
+                    <textarea class="wysiwyg-preview"></textarea>
                 </div>
             </div>
         </div>
@@ -89,6 +89,28 @@
                     </select>
                     <small class="text-muted">画像のリサイズで利用する設定です。</small>
                 </div>
+            </div>
+
+            @php
+                $iframe_sandbox_exclusions = Configs::getConfigsValueAndOld($configs, 'wysiwyg_iframe_sandbox_exclusions', '');
+            @endphp
+            <div class="form-group">
+                <label class="col-form-label" for="wysiwyg_iframe_sandbox_exclusions">iframeの制限を解除するドメイン</label>
+                <div class="alert alert-warning py-2 mb-2" id="wysiwyg_iframe_sandbox_exclusions_warning">
+                    <strong><i class="fas fa-exclamation-triangle" aria-hidden="true"></i> セキュリティ上の注意</strong><br>
+                    制限を解除すると、埋め込み先でスクリプトの実行やポップアップの表示が可能になり、利用者が不審なページに誘導されるおそれがあります。
+                    運営元を確認し、信頼できるドメインだけを登録してください。
+                </div>
+                <textarea class="form-control @if ($errors->has('wysiwyg_iframe_sandbox_exclusions')) border-danger @endif"
+                    id="wysiwyg_iframe_sandbox_exclusions" name="wysiwyg_iframe_sandbox_exclusions" rows="4" maxlength="4096"
+                    @if ($errors->has('wysiwyg_iframe_sandbox_exclusions')) aria-invalid="true" @endif
+                    aria-describedby="wysiwyg_iframe_sandbox_exclusions_warning wysiwyg_iframe_sandbox_exclusions_error wysiwyg_iframe_sandbox_exclusions_help">{{ is_string($iframe_sandbox_exclusions) ? $iframe_sandbox_exclusions : '' }}</textarea>
+                <div id="wysiwyg_iframe_sandbox_exclusions_error">
+                    @include('plugins.common.errors_inline', ['name' => 'wysiwyg_iframe_sandbox_exclusions'])
+                </div>
+                <small class="form-text text-muted" id="wysiwyg_iframe_sandbox_exclusions_help">
+                    埋め込み先のドメインを1行に1件入力してください。例えば <code>https://example.com/embed</code> の場合は <code>example.com</code> と入力します。
+                </small>
             </div>
 
             {{-- Submitボタン --}}

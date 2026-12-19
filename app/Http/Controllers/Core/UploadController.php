@@ -100,6 +100,9 @@ class UploadController extends ConnectController
             $headers = $no_cache_headers;
         }
 
+        $page = null;
+        $page_tree = null;
+
         // ファイルにページ情報がある場合
         if ($uploads->page_id) {
             $page = Page::find($uploads->page_id);
@@ -137,7 +140,7 @@ class UploadController extends ConnectController
 
         // ファイルに固有のチェック関数が設定されている場合は、チェック関数を呼ぶ
         if (!empty($uploads->check_method)) {
-            list($return_boolean, $return_message) = $this->callCheckMethod($request, $uploads);
+            list($return_boolean, $return_message) = $this->callCheckMethod($request, $uploads, $page, $page_tree);
             if (!$return_boolean) {
                 // \Log::debug($uploads);
                 // \Log::debug($return_message);
@@ -253,6 +256,9 @@ class UploadController extends ConnectController
             }
         }
 
+        $page = null;
+        $page_tree = null;
+
         // ページに紐づくファイルは閲覧権限・パスワード設定を確認
         if ($uploads->page_id) {
             $page = Page::find($uploads->page_id);
@@ -271,7 +277,7 @@ class UploadController extends ConnectController
 
         // ファイル固有のチェック関数がある場合は判定する
         if (!empty($uploads->check_method)) {
-            list($return_boolean, $return_message) = $this->callCheckMethod($request, $uploads);
+            list($return_boolean, $return_message) = $this->callCheckMethod($request, $uploads, $page, $page_tree);
             if (!$return_boolean) {
                 abort(403);
             }
@@ -395,7 +401,7 @@ class UploadController extends ConnectController
     /**
      * ファイルチェックメソッドの呼び出し
      */
-    private function callCheckMethod($request, $upload)
+    private function callCheckMethod($request, $upload, $page, $page_tree)
     {
         if (empty($upload)) {
             return false;
@@ -429,7 +435,7 @@ class UploadController extends ConnectController
 
         // チェック・メソッドの呼び出し（可変関数として変数に関数名を設定してから呼び出し）
         $check_method = $upload->check_method;
-        return $class_name::$check_method($request, $upload);
+        return $class_name::$check_method($request, $upload, $page, $page_tree);
     }
 
     /**
