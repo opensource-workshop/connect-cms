@@ -12,7 +12,7 @@ return [
     |
     */
 
-    'cc_version' => '1.44.1',
+    'cc_version' => '1.45.0',
 
     'show_cc_version' => true,
 ];
