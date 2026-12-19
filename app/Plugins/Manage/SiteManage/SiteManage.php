@@ -3,15 +3,21 @@
 namespace App\Plugins\Manage\SiteManage;
 
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Lang;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\Log;
 
 use App\Models\Core\ApiSecret;
 use App\Models\Core\Configs;
+use App\Utilities\Request\BotDetector;
 use App\Models\Core\ConfigsLoginPermits;
 use App\Models\Core\Plugins;
+use App\Models\Core\SiteTemplateApplication;
 use App\Models\Core\UsersColumnsSet;
+use App\Models\User\Counters\Counter;
 use App\Models\Common\Categories;
 use App\Models\Common\Group;
 use App\Models\Common\Holiday;
@@ -24,6 +30,11 @@ use App\Enums\BaseLoginRedirectPage;
 use App\Enums\StatusType;
 use App\Enums\SmartphoneMenuTemplateType;
 use App\Utilities\File\FileUtils;
+use App\Services\Counters\CounterAccessStatistics;
+use App\Services\SiteTemplates\SiteTemplateService;
+use App\Services\SiteTemplates\SiteTemplatePreflight;
+use InvalidArgumentException;
+use Throwable;
 
 /* 移行データ用 */
 use App\Models\User\Contents\Contents;
@@ -219,12 +230,131 @@ class SiteManage extends ManagePluginBase
         $role_ckeck_table["deleteFavicon"]    = array('admin_site');
         $role_ckeck_table["wysiwyg"]          = array('admin_site');
         $role_ckeck_table["saveWysiwyg"]      = array('admin_site');
+        $role_ckeck_table["botSettings"]      = array('admin_site');
+        $role_ckeck_table["saveBotSettings"]  = array('admin_site');
+        $role_ckeck_table["startCounterInvestigation"] = array('admin_site');
+        $role_ckeck_table["stopCounterInvestigation"] = array('admin_site');
         $role_ckeck_table["document"]         = array('admin_site');
         $role_ckeck_table["saveDocument"]     = array('admin_site');
         $role_ckeck_table["downloadDocument"] = array('admin_site');
         $role_ckeck_table["total"]            = ['admin_site'];
 
+        foreach (['siteTemplates', 'confirmSiteTemplate', 'applySiteTemplate', 'siteTemplateResult'] as $action) {
+            $role_ckeck_table[$action] = ['admin_system'];
+        }
+
         return $role_ckeck_table;
+    }
+
+    /**
+     * 初期サイト構成の選択と適用済み状態。
+     */
+    public function siteTemplates($request, $page_id = null)
+    {
+        $this->checkSiteTemplateRequest($request, 'GET');
+        $templates = app(SiteTemplateService::class)->templates();
+        $template_states = [];
+        foreach ($templates as $template) {
+            $template_states[$template['id']] = isset($template['definition_error'])
+                ? ['site_reasons' => [], 'template_reasons' => [$template['definition_error']]]
+                : app(SiteTemplatePreflight::class)->inspect($template);
+        }
+        $state = ['site_reasons' => []];
+        foreach ($templates as $template) {
+            if (!isset($template['definition_error'])) {
+                $state = $template_states[$template['id']];
+                break;
+            }
+        }
+        $application = Schema::hasTable('site_template_applications')
+            ? SiteTemplateApplication::where('application_key', 'initial-site')->whereNotNull('applied_at')->first() : null;
+        return view('plugins.manage.site.site_templates', [
+            'function' => __FUNCTION__, 'plugin_name' => 'site', 'templates' => $templates,
+            'state' => $state, 'template_states' => $template_states, 'application' => $application,
+        ]);
+    }
+
+    /**
+     * DBを変更せず、実行者と状態を結び付けた確認を保存する。
+     */
+    public function confirmSiteTemplate($request, $page_id = null)
+    {
+        $this->checkSiteTemplateRequest($request, 'POST');
+        try {
+            $plan = app(SiteTemplateService::class)->plan($request->user(), $request->only([
+                'template_id', 'site_name',
+            ]));
+        } catch (InvalidArgumentException $exception) {
+            return redirect(url('/manage/site/siteTemplates'))->withErrors($exception->getMessage())->withInput();
+        }
+        $request->session()->flashInput($plan['input']);
+        unset($plan['state']);
+        $token = bin2hex(random_bytes(32));
+        $request->session()->put('site_template_confirmation', ['token' => $token, 'expires_at' => time() + 900, 'plan' => $plan]);
+        return view('plugins.manage.site.site_templates_confirm', [
+            'function' => __FUNCTION__, 'plugin_name' => 'site', 'plan' => $plan, 'token' => $token,
+        ]);
+    }
+
+    /**
+     * 確認済みのサーバー側入力だけを使って一括適用する。
+     */
+    public function applySiteTemplate($request, $page_id = null)
+    {
+        $this->checkSiteTemplateRequest($request, 'POST');
+        $confirmation = $request->session()->pull('site_template_confirmation');
+        if (!$confirmation || !is_string($request->input('confirmation_token')) ||
+            !hash_equals($confirmation['token'], $request->input('confirmation_token')) ||
+            $confirmation['expires_at'] < time() ||
+            (int) $confirmation['plan']['actor_id'] !== (int) $request->user()->id ||
+            !in_array($request->input('confirmed'), ['1', 1], true)) {
+            return redirect(url('/manage/site/siteTemplates'))->withErrors('確認が無効または期限切れです。最初から確認してください。');
+        }
+        foreach (['template_id', 'site_name'] as $key) {
+            if ($request->has($key) && $request->input($key) !== $confirmation['plan']['input'][$key]) {
+                return redirect(url('/manage/site/siteTemplates'))->withErrors('確認した入力と一致しません。再確認してください。');
+            }
+        }
+        try {
+            $application = app(SiteTemplateService::class)->apply($request->user(), $confirmation['plan']);
+        } catch (InvalidArgumentException $exception) {
+            return redirect(url('/manage/site/siteTemplates'))->withErrors($exception->getMessage());
+        } catch (Throwable $exception) {
+            Log::error('Site template application failed', [
+                'template_id' => $confirmation['plan']['input']['template_id'],
+                'actor_id' => $request->user()->id, 'error_type' => get_class($exception),
+            ]);
+            return redirect(url('/manage/site/siteTemplates'))->withErrors('適用できませんでした。一覧で履歴を確認し、記録がない場合は再確認してください。');
+        }
+        return redirect(url('/manage/site/siteTemplateResult/' . $application->id));
+    }
+
+    /**
+     * 生成データを編集するための案内を表示する。
+     */
+    public function siteTemplateResult($request, $id = null)
+    {
+        $this->checkSiteTemplateRequest($request, 'GET');
+        $application = SiteTemplateApplication::whereNotNull('applied_at')->findOrFail($id);
+        $template = collect(app(SiteTemplateService::class)->templates())->firstWhere('id', $application->template_id);
+        $template_name = $template['name'] ?? $application->template_id;
+        return view('plugins.manage.site.site_templates_result', [
+            'function' => __FUNCTION__, 'plugin_name' => 'site', 'application' => $application, 'template_name' => $template_name,
+        ]);
+    }
+
+    /**
+     * 汎用管理ルートにもHTTPメソッドとシステム管理権限を適用する。
+     */
+    private function checkSiteTemplateRequest($request, string $method): void
+    {
+        abort_unless($request->isMethod($method), 405);
+        abort_unless($request->user(), 403);
+        try {
+            app(SiteTemplateService::class)->authorize($request->user());
+        } catch (InvalidArgumentException $exception) {
+            abort(403, $exception->getMessage());
+        }
     }
 
     /**
@@ -1278,6 +1408,31 @@ class SiteManage extends ManagePluginBase
      */
     public function saveWysiwyg($request, $id = null)
     {
+        abort_unless($request->isMethod('POST'), 405);
+
+        $sandbox_exclusions = [];
+        $validated = $request->validate([
+            'wysiwyg_iframe_sandbox_exclusions' => [
+                'bail',
+                'nullable',
+                'string',
+                'max:4096',
+                function ($attribute, $value, $fail) use (&$sandbox_exclusions) {
+                    $domains = array_filter(array_map('trim', preg_split('/\R/', $value)), 'strlen');
+                    foreach ($domains as $domain) {
+                        if (strpos($domain, '.') === false || substr($domain, -1) === '.'
+                            || filter_var($domain, FILTER_VALIDATE_IP)
+                            || !filter_var($domain, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) {
+                            $fail('埋め込み先のドメインを1行に1件入力してください。例えば「https://example.com/embed」の場合は「example.com」と入力します。');
+                            return;
+                        }
+                        // TinyMCEは比較前に埋め込み先のホストから www. を取り除く。
+                        $sandbox_exclusions[] = preg_replace('/^www\./i', '', strtolower($domain));
+                    }
+                },
+            ],
+        ], [], ['wysiwyg_iframe_sandbox_exclusions' => 'iframeの制限を解除するドメイン']);
+
         // wysiwygで文字サイズの使用
         $configs = Configs::updateOrCreate(
             ['name' => 'fontsizeselect'],
@@ -1290,8 +1445,149 @@ class SiteManage extends ManagePluginBase
             ['category' => 'wysiwyg', 'value' => $request->resized_image_size_initial]
         );
 
+        if (array_key_exists('wysiwyg_iframe_sandbox_exclusions', $validated)) {
+            Configs::updateOrCreate(
+                ['name' => 'wysiwyg_iframe_sandbox_exclusions'],
+                ['category' => 'wysiwyg', 'value' => implode("\n", array_unique($sandbox_exclusions))]
+            );
+        }
+
         // WYSIWYG設定画面に戻る
         return redirect("/manage/site/wysiwyg")->with('flash_message', '更新しました。');
+    }
+
+    /**
+     * bot 設定画面
+     */
+    public function botSettings($request)
+    {
+        $standard_bot_keywords = BotDetector::STANDARD_KEYWORDS;
+        natcasesort($standard_bot_keywords);
+        $configs = Configs::get();
+        $saved = [
+            'keywords' => BotDetector::normalizeKeywords((string)Configs::getConfigsValue($configs, 'bot_user_agent_keywords', '')),
+            'empty_as_bot' => (string)Configs::getConfigsValue($configs, 'bot_treat_empty_user_agent_as_bot', '1') === '1',
+        ];
+        $investigation_counters = Counter::withCounterBucket()
+            ->leftJoin('counter_investigations', 'counter_investigations.counter_id', '=', 'counters.id')
+            ->orderBy('counters.name')->orderBy('counters.id')
+            ->get(['counters.id', 'counters.name', 'counter_investigations.ends_at']);
+        $switch_counter = $request->isMethod('POST') && $request->has('switch_counter');
+        $requested_id = $switch_counter ? $request->input('selected_investigation_counter_id') : $request->query('investigation_counter_id');
+        $has_requested_id = $switch_counter || $request->query->has('investigation_counter_id');
+        $selected_counter = $has_requested_id
+            ? $investigation_counters->first(function ($counter) use ($requested_id) {
+                return (is_string($requested_id) || is_int($requested_id)) && (string)$counter->id === (string)$requested_id;
+            })
+            : ($investigation_counters->firstWhere('ends_at', '!=', null) ?? $investigation_counters->first());
+        $selected_counter_id = $selected_counter->id ?? null;
+        $counter_unavailable = $has_requested_id && $selected_counter_id === null;
+        $keep_draft = $request->isMethod('POST') && ($switch_counter || $counter_unavailable);
+        $draft_keywords = $keep_draft ? $request->input('bot_user_agent_keywords') : null;
+        $proposed = $request->isMethod('POST') && !$keep_draft ? $this->validateBotSettings($request) : null;
+        $append_candidate = $proposed !== null && $request->has('candidate_keyword');
+        $show_preview = $proposed !== null && !$append_candidate;
+        $investigation = $selected_counter_id === null ? null
+            : app(CounterAccessStatistics::class)->investigation($selected_counter_id, $saved, $show_preview ? $proposed : null);
+
+        if ($append_candidate) {
+            $candidate = $request->input('candidate_keyword');
+            $keywords = array_column($investigation['keyword_candidates'] ?? [], 'keyword');
+            if (!in_array($candidate, $keywords, true)) {
+                throw ValidationException::withMessages(['bot_user_agent_keywords' => '候補が更新されました。計測結果から選び直してください。']);
+            }
+
+            try {
+                $proposed['keywords'] = BotDetector::normalizeKeywords(implode("\n", array_merge($proposed['keywords'], [$candidate])), true);
+            } catch (InvalidArgumentException $e) {
+                throw ValidationException::withMessages(['bot_user_agent_keywords' => $e->getMessage()]);
+            }
+        }
+
+        return response()->view('plugins.manage.site.bot_settings', [
+            'function' => __FUNCTION__,
+            'plugin_name' => 'site',
+            'configs' => $configs,
+            'standard_bot_keywords' => $standard_bot_keywords,
+            'proposed' => $proposed,
+            'draft_keywords' => $keep_draft ? (is_string($draft_keywords) ? $draft_keywords : '') : null,
+            'draft_empty_as_bot' => $keep_draft ? $request->boolean('bot_treat_empty_user_agent_as_bot') : null,
+            'counter_unavailable' => $counter_unavailable,
+            'show_preview' => $show_preview,
+            'investigation' => $investigation,
+            'investigation_counters' => $investigation_counters,
+            'investigation_now' => now()->toDateTimeString(),
+            'investigation_hours' => CounterAccessStatistics::INVESTIGATION_HOURS,
+            'investigation_user_agent_limit' => CounterAccessStatistics::USER_AGENT_LIMIT,
+            'selected_counter_id' => $selected_counter_id,
+        ])->header('Cache-Control', 'private, no-store');
+    }
+
+    public function startCounterInvestigation($request)
+    {
+        abort_unless($request->isMethod('POST'), 405);
+        $validated = $request->validate(['investigation_counter_id' => ['required', 'integer', 'min:1']]);
+        app(CounterAccessStatistics::class)->start((int)$validated['investigation_counter_id']);
+
+        return redirect('/manage/site/botSettings?investigation_counter_id=' . $validated['investigation_counter_id'] . '#counter-investigation')->with('flash_message', 'ブラウザ情報の計測を開始しました。')
+            ->withInput($request->only('bot_user_agent_keywords', 'bot_treat_empty_user_agent_as_bot'));
+    }
+
+    public function stopCounterInvestigation($request)
+    {
+        abort_unless($request->isMethod('POST'), 405);
+        $validated = $request->validate([
+            'investigation_counter_id' => ['required', 'integer', 'min:1'],
+            'investigation_run_id' => ['required', 'uuid'],
+        ]);
+        $stopped = app(CounterAccessStatistics::class)->stop((int)$validated['investigation_counter_id'], $validated['investigation_run_id']);
+
+        return redirect('/manage/site/botSettings?investigation_counter_id=' . $validated['investigation_counter_id'] . '#counter-investigation')->with(
+            'flash_message',
+            $stopped ? 'ブラウザ情報の計測を停止しました。' : '対象の計測は終了しています。'
+        )->withInput($request->only('bot_user_agent_keywords', 'bot_treat_empty_user_agent_as_bot'));
+    }
+
+    /**
+     * bot 設定の保存
+     */
+    public function saveBotSettings($request)
+    {
+        abort_unless($request->isMethod('POST'), 405);
+        $settings = $this->validateBotSettings($request);
+
+        foreach ([
+            'bot_user_agent_keywords' => implode("\n", $settings['keywords']),
+            'bot_treat_empty_user_agent_as_bot' => $settings['empty_as_bot'] ? '1' : '0',
+        ] as $name => $value) {
+            Configs::updateOrCreate(['name' => $name], ['category' => 'general', 'value' => $value]);
+        }
+
+        return redirect('/manage/site/botSettings')->with('flash_message', '更新しました。');
+    }
+
+    private function validateBotSettings($request): array
+    {
+        $bot_keywords = [];
+        $validator_values = [
+            'bot_user_agent_keywords' => [
+                'bail', 'nullable', 'string',
+                function ($attribute, $value, $fail) use (&$bot_keywords) {
+                    try {
+                        $bot_keywords = BotDetector::normalizeKeywords($value, true);
+                    } catch (\InvalidArgumentException $e) {
+                        $fail($e->getMessage());
+                    }
+                },
+            ],
+            'bot_treat_empty_user_agent_as_bot' => ['nullable', 'in:0,1'],
+        ];
+        $validator_attributes['bot_user_agent_keywords'] = '追加 bot キーワード';
+        $validator_attributes['bot_treat_empty_user_agent_as_bot'] = 'ブラウザ情報がないアクセスを bot として扱う';
+
+        $request->validate($validator_values, [], $validator_attributes);
+
+        return ['keywords' => $bot_keywords, 'empty_as_bot' => $request->boolean('bot_treat_empty_user_agent_as_bot')];
     }
 
     /**
@@ -1660,7 +1956,7 @@ class SiteManage extends ManagePluginBase
         $dirs = array();
         foreach ($tmp_dirs as $tmp_dir) {
             // テーマ設定ファイル取得
-            $theme_inis = parse_ini_file(public_path() . '/themes/Users/' . basename($tmp_dir) . '/themes.ini');
+            $theme_inis = FileUtils::parseIniFile(public_path() . '/themes/Users/' . basename($tmp_dir) . '/themes.ini');
             $theme_name = '';
             if (!empty($theme_inis) && array_key_exists('theme_name', $theme_inis)) {
                 $theme_name = $theme_inis['theme_name'];

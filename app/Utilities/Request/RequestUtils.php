@@ -2,6 +2,8 @@
 
 namespace App\Utilities\Request;
 
+use App\Models\Core\Configs;
+
 /**
  * リクエスト関連
  *
@@ -16,60 +18,12 @@ class RequestUtils
      */
     public static function isBot($request): bool
     {
-        $is_bot = false;
-        $ua = $request->header('User-Agent');
-        $bots = [
-            'bot',
-            'spider',
-            'crawler',
-            'Linguee',
-            'proximic',
-            'GrapeshotCrawler',
-            'Mappy',
-            'MegaIndex',
-            'ltx71',
-            'integralads',
-            'Yandex',
-            'Y!',               // Yahoo!JAPAN
-            'Slurp',            // yahoo
-            'ichiro',           // goo
-            'goo_vsearch',      // goo
-            'gooblogsearch',    // goo
-            'netEstate',
-            'Yeti',             // Naver
-            'Daum',
-            'Seekport',
-            'Qwantify',
-            'GoogleImageProxy', // google
-            'QQBrowser',
-            'ManicTime',
-            'Hatena',
-            'PocketImageCache',
-            'Feedly',
-            'Tiny Tiny RSS',
-            'Barkrowler',
-            'SISTRIX Crawler',
-            'woorankreview',
-            'MegaIndex',
-            'Megalodon',
-            'Steeler',
-            'dataxu',
-            'ias-sg',
-            'go-resty',
-            'python-requests',
-            'meg',
-            'Scrapy',
-            'GoogleOther',
-        ];
+        $configs = $request->attributes->get('configs', collect());
+        $keywords = Configs::getConfigsValue($configs, 'bot_user_agent_keywords', '');
 
-        foreach ($bots as $bot) {
-            // 大文字小文字を区別せず ユーザーエージェントに bot が含まれているかチェック
-            if (strpos($ua, $bot) !== false) {
-                // bot
-                $is_bot = true;
-            }
-        }
+        $user_agent = (string)$request->header('User-Agent');
+        $treat_empty_as_bot = (string)Configs::getConfigsValue($configs, 'bot_treat_empty_user_agent_as_bot', '1') === '1';
 
-        return $is_bot;
+        return BotDetector::isBot($user_agent, BotDetector::normalizeKeywords((string)$keywords), $treat_empty_as_bot);
     }
 }

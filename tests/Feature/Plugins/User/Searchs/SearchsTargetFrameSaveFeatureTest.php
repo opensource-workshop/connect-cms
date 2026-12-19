@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Plugins\User\Searchs;
 
+use App\Enums\SearchsFrameConfig;
 use App\Enums\SearchsFrameSelect;
 use App\Enums\SearchsPageSelect;
 use App\Models\Common\Buckets;
@@ -11,10 +12,10 @@ use Tests\Feature\Plugins\User\DefaultBucketRolesFeatureTestTrait;
 use Tests\TestCase;
 
 /**
- * サイト内検索設定の対象フレーム保存を検証する。
+ * サイト内検索の対象フレームと検索結果の遷移先を検証する。
  *
  * 設定保存の公開ルートを通して、フレーム選択UIの表示状態に左右されず、
- * 既存の対象フレーム指定が意図せず失われないことを守る。
+ * 既存の対象フレーム指定の維持と、設定したページでの検索結果表示を確認する。
  */
 class SearchsTargetFrameSaveFeatureTest extends TestCase
 {
@@ -89,6 +90,76 @@ class SearchsTargetFrameSaveFeatureTest extends TestCase
             'id' => $searchs->id,
             'frame_select' => SearchsFrameSelect::selected_only,
             'target_frame_ids' => '30',
+        ]);
+    }
+
+    /**
+     * 検索窓から別ページに結果を表示でき、遷移先が削除された場合は元の画面で検索できること。
+     */
+    public function testSearchResultsCanBeDisplayedOnTheConfiguredPage(): void
+    {
+        $admin = $this->createContentAdminUser();
+        [$source_page, $source_frame] = $this->createPluginFrame('searchs');
+        [$target_page, $target_frame] = $this->createPluginFrame('searchs');
+        $searchs = $this->createSearchsBucket($source_frame->id, '');
+        $target_frame->update(['bucket_id' => $searchs->bucket_id, 'frame_title' => '検索結果の表示枠']);
+
+        $settings_path = "/plugin/searchs/editView/{$source_page->id}/{$source_frame->id}";
+        $save_path = "/plugin/searchs/saveView/{$source_page->id}/{$source_frame->id}";
+        $source_path = "/plugin/searchs/search/{$source_page->id}/{$source_frame->id}";
+        $target_path = "/plugin/searchs/search/{$target_page->id}/{$target_frame->id}";
+
+        $this->actingAs($admin)->get($settings_path)
+            ->assertOk()
+            ->assertSee('検索後の遷移先')
+            ->assertSee($target_page->page_name . ' − 検索結果の表示枠');
+
+        $this->post($save_path, [SearchsFrameConfig::searchs_destination_frame => $target_frame->id])
+            ->assertOk()
+            ->assertSee('表示設定を変更しました。');
+        $this->assertDatabaseHas('frame_configs', [
+            'frame_id' => $source_frame->id,
+            'name' => SearchsFrameConfig::searchs_destination_frame,
+            'value' => $target_frame->id,
+        ]);
+
+        $this->app['auth']->forgetGuards();
+        $this->flushSession();
+        $this->get($source_page->getLinkUrl())
+            ->assertOk()
+            ->assertSee('action="' . url($target_path) . "#frame-{$target_frame->id}\"", false);
+
+        $this->post($target_path, ['search_keyword' => '検索結果の確認用'])
+            ->assertOk()
+            ->assertSee(__('messages.search_results_empty'))
+            ->assertSee('action="' . url($target_path) . "#frame-{$target_frame->id}\"", false);
+
+        $target_frame->delete();
+        $this->get($source_page->getLinkUrl())
+            ->assertOk()
+            ->assertSee('action="' . url($source_path) . "#frame-{$source_frame->id}\"", false);
+    }
+
+    /**
+     * 別の検索設定を使うフレームは遷移先に保存できないこと。
+     */
+    public function testSearchDestinationMustUseTheSameSearchSettings(): void
+    {
+        $admin = $this->createContentAdminUser();
+        [$source_page, $source_frame] = $this->createPluginFrame('searchs');
+        [, $other_frame] = $this->createPluginFrame('searchs');
+        $this->createSearchsBucket($source_frame->id, '');
+        $this->createSearchsBucket($other_frame->id, '');
+
+        $this->actingAs($admin)
+            ->post("/plugin/searchs/saveView/{$source_page->id}/{$source_frame->id}", [
+                SearchsFrameConfig::searchs_destination_frame => $other_frame->id,
+            ])
+            ->assertOk()
+            ->assertSee('同じ検索設定を使う別ページのフレームを選択してください。');
+        $this->assertDatabaseMissing('frame_configs', [
+            'frame_id' => $source_frame->id,
+            'name' => SearchsFrameConfig::searchs_destination_frame,
         ]);
     }
 

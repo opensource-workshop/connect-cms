@@ -2,6 +2,7 @@
 
 namespace Tests\Browser\Manage;
 
+use App\Models\Core\Configs;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Laravel\Dusk\Browser;
 use Tests\DuskTestCase;
@@ -407,6 +408,54 @@ class SiteManageTest extends DuskTestCase
              "comment": "<ul class=\"mb-0\"><li>初期に選択させる画像サイズは1200px、800px、400px、200pxから選ぶことができます。</li></ul>"
             }
         ]', null, 3, 'basic');
+    }
+
+    /**
+     * WYSIWYGは登録済みのドメインのiframeからsandboxを外し、未登録のドメインにはsandboxを付ける。
+     */
+    public function testWysiwygAppliesSavedIframeSandboxExclusion()
+    {
+        $this->login(1);
+        $field = 'wysiwyg_iframe_sandbox_exclusions';
+        $setting = Configs::where('name', $field);
+        $previous_setting = $setting->first();
+
+        Configs::updateOrCreate(
+            ['name' => $field],
+            ['category' => 'wysiwyg', 'value' => 'allowed.example.test']
+        );
+
+        try {
+            $this->browse(function (Browser $browser) {
+                $browser->visit('/manage/site/wysiwyg')
+                        ->waitUntil('window.tinymce && tinymce.get(0) && tinymce.get(0).initialized');
+
+                $sandbox_attributes = $browser->script(<<<'JS'
+                    const editor = tinymce.get(0);
+                    editor.setContent(
+                        '<iframe src="https://allowed.example.test/embed"></iframe>' +
+                        '<iframe src="https://unlisted.example.test/embed"></iframe>'
+                    );
+                    const content = new DOMParser().parseFromString(editor.getContent(), 'text/html');
+                    return Array.from(content.querySelectorAll('iframe'), iframe => [
+                        iframe.getAttribute('src'),
+                        iframe.hasAttribute('sandbox'),
+                    ]);
+                    JS
+                )[0];
+
+                $this->assertSame([
+                    ['https://allowed.example.test/embed', false],
+                    ['https://unlisted.example.test/embed', true],
+                ], $sandbox_attributes);
+            });
+        } finally {
+            if ($previous_setting) {
+                $setting->update(['value' => $previous_setting->value, 'category' => $previous_setting->category]);
+            } else {
+                $setting->delete();
+            }
+        }
     }
 
     /**

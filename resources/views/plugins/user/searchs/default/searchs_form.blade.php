@@ -5,7 +5,11 @@
  * @copyright OpenSource-WorkShop Co.,Ltd. All Rights Reserved
  * @category 検索プラグイン
 --}}
-<form action="{{url('/')}}/plugin/searchs/search/{{$page->id}}/{{$frame_id}}#frame-{{$frame->id}}" method="post" name="form_approval" class="d-inline" role="search" aria-label="{{$searchs_frame->search_name}}">
+@php
+    $search_page_id = $destination_frame->page_id ?? $page->id;
+    $search_frame_id = $destination_frame->id ?? $frame_id;
+@endphp
+<form action="{{ route('post_plugin', ['plugin_name' => 'searchs', 'action' => 'search', 'page_id' => $search_page_id, 'frame_id' => $search_frame_id]) }}#frame-{{ $search_frame_id }}" method="post" name="form_approval" class="d-inline" role="search" aria-label="{{$searchs_frame->search_name}}">
     {{ csrf_field() }}
     <div class="input-group">
         {{-- ページ配下の絞込み --}}

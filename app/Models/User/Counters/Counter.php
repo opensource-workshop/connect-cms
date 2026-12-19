@@ -2,6 +2,7 @@
 
 namespace App\Models\User\Counters;
 
+use App\Models\Common\Buckets;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
@@ -20,4 +21,9 @@ class Counter extends Model
         'bucket_id',
         'name',
     ];
+
+    public function scopeWithCounterBucket($query)
+    {
+        return $query->whereIn('counters.bucket_id', Buckets::select('id')->where('plugin_name', 'counters'));
+    }
 }

@@ -4,6 +4,7 @@ namespace Tests\Feature\Plugins\Manage\SystemManage;
 
 use App\Models\Core\UsersRoles;
 use App\User;
+use Dotenv\Dotenv;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -146,11 +147,58 @@ class SystemManageMailValidationTest extends TestCase
         $env_content = $this->readEnvFile();
         $this->assertStringContainsString('MAIL_FROM_ADDRESS=new@example.com', $env_content);
         $this->assertStringContainsString('MAIL_FROM_NAME="New Mail Name"', $env_content);
-        $this->assertStringContainsString('MAIL_HOST=new.smtp.example.com', $env_content);
+        $this->assertSame('new.smtp.example.com', Dotenv::parse($env_content)['MAIL_HOST']);
         $this->assertStringContainsString('MAIL_PORT=2525', $env_content);
-        $this->assertStringContainsString('MAIL_USERNAME=new-user', $env_content);
-        $this->assertStringContainsString('MAIL_PASSWORD=new-pass', $env_content);
+        $this->assertSame('new-user', Dotenv::parse($env_content)['MAIL_USERNAME']);
+        $this->assertSame('new-pass', Dotenv::parse($env_content)['MAIL_PASSWORD']);
         $this->assertStringContainsString('MAIL_ENCRYPTION=ssl', $env_content);
+    }
+
+    /**
+     * 2系のSMTP設定を表示し、既存のTLS設定を選択済みにすること。
+     */
+    public function testMailSettingsDisplayNestedSmtpConfigWithTlsSelected(): void
+    {
+        $admin = $this->createSystemAdminUser();
+        $this->setMailConfigValuesForTestEnv([
+            'mail.mailers.smtp.host' => 'nested.smtp.example.com',
+            'mail.encryption' => null,
+            'mail.mailers.smtp.encryption' => 'tls',
+        ]);
+
+        $response = $this->actingAs($admin)->get('/manage/system/mail');
+
+        $response->assertOk();
+        $response->assertSee('name="mail_host" value="nested.smtp.example.com"', false);
+        $response->assertSee('<option value="tls" selected', false);
+    }
+
+    /**
+     * .env の既存SMTP値が引用符で囲まれていても更新でき、空白などを含むパスワードが保存されること。
+     */
+    public function testMailSettingsUpdateQuotedSmtpValues(): void
+    {
+        $admin = $this->createSystemAdminUser();
+        $this->writeTestEnvFile([
+            'MAIL_HOST' => '"old.smtp.example.com"',
+            'MAIL_PORT' => "'587'",
+            'MAIL_PASSWORD' => '"old-pass"',
+        ]);
+        $this->setMailConfigValuesForTestEnv();
+
+        $password = ' new pass # ${APP_NAME} "quoted" \path ';
+        $response = $this->actingAs($admin)->post('/manage/system/updateMail', $this->buildMailPayload([
+            'mail_host' => 'new.smtp.example.com',
+            'mail_port' => '2525',
+            'mail_password' => $password,
+        ]));
+
+        $response->assertRedirect('/manage/system/mail');
+        $response->assertSessionDoesntHaveErrors();
+        $env_values = Dotenv::parse($this->readEnvFile());
+        $this->assertSame('new.smtp.example.com', $env_values['MAIL_HOST']);
+        $this->assertSame('2525', $env_values['MAIL_PORT']);
+        $this->assertSame($password, $env_values['MAIL_PASSWORD']);
     }
 
     /**
@@ -175,7 +223,7 @@ class SystemManageMailValidationTest extends TestCase
 
         $env_content = $this->readEnvFile();
         $this->assertStringContainsString('APP_NAME=Connect-CMS-Test', $env_content);
-        $this->assertStringContainsString('MAIL_PASSWORD=new-pass', $env_content);
+        $this->assertSame('new-pass', Dotenv::parse($env_content)['MAIL_PASSWORD']);
     }
 
     /**
@@ -278,13 +326,14 @@ class SystemManageMailValidationTest extends TestCase
     }
 
     /**
-     * updateMail() の既存値検索がテスト用 .env と一致するよう設定する。
+     * メール設定の表示と送信者設定の更新に使う設定値を用意する。
      */
     private function setMailConfigValuesForTestEnv(array $overrides = []): void
     {
         config(array_merge([
             'mail.from.address' => 'old@example.com',
             'mail.from.name' => 'Old Mail Name',
+            'mail.mailers.smtp' => [],
             'mail.host' => 'old.smtp.example.com',
             'mail.port' => '587',
             'mail.username' => 'old-user',

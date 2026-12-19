@@ -66,6 +66,9 @@
                         その他設定
                     </a>
                     <div class="dropdown-menu" aria-labelledby="navbarDropdown">
+                        @can('admin_system')
+                            <a href="{{ url('/manage/site/siteTemplates') }}" class="dropdown-item @if (in_array($function, ['siteTemplates', 'confirmSiteTemplate', 'applySiteTemplate', 'siteTemplateResult'], true)) active bg-light @endif">サイトひな型</a>
+                        @endcan
 
                         @if ($function == "languages")
                             <a href="{{url('/manage/site/languages')}}" class="dropdown-item active bg-light">多言語設定</a>
@@ -78,6 +81,8 @@
                         @else
                             <a href="{{url('/manage/site/pageError')}}" class="dropdown-item">エラー設定</a>
                         @endif
+
+                        <a href="{{ url('/manage/site/botSettings') }}" class="dropdown-item @if ($function === 'botSettings') active bg-light @endif">bot 設定</a>
 
                         @if ($function == "analytics")
                             <a href="{{url('/manage/site/analytics')}}" class="dropdown-item active bg-light">アクセス解析</a>
