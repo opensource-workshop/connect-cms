@@ -648,6 +648,96 @@ class FormsPluginLinkageTest extends DuskTestCase
                 $browser->logout();
             });
         }
+
+        // （公開後）本文からリンクを削除
+        //
+        foreach ($published_posts as $plugin_name => $published_post) {
+            if ($plugin_name === 'blogs') {
+                // blog
+                //
+                $published_post->posted_at = now()->subMinute();
+                // 記事を上書きしてリンクをなくす
+                $published_post->post_text = '<p>本文から添付リンクを削除しました。</p>';
+            } elseif ($plugin_name === 'bbses') {
+                // bbs
+                //
+                $published_post->body = '本文から添付リンクを削除しました。';
+            } else {
+                // faq
+                //
+                $published_post->posted_at = now()->subMinute();
+                $published_post->post_text = '<p>本文から添付リンクを削除しました。</p>';
+            }
+            $published_post->save();
+
+            $body_column = $plugin_name === 'bbses' ? 'body' : 'post_text';
+            $this->assertStringNotContainsString('/file/', $published_post->fresh()->{$body_column}, $plugin_name . 'の記事本文から添付リンクを削除したこと');
+        }
+
+        $this->browse(function (Browser $browser) use ($linked_uploads, $actual_hashes, $editor, $approver, $moderator, $forbidden_hash) {
+            $browser->logout()->visit('/');
+            foreach ($linked_uploads as $plugin_name => $linked_upload) {
+                // forbidden
+                $this->assertDownloadedHash($browser, $linked_upload, $forbidden_hash, $plugin_name . '・リンク削除後・未ログイン');
+            }
+
+            $browser->loginAs($editor)->visit('/');
+            foreach ($linked_uploads as $plugin_name => $linked_upload) {
+                // forbidden
+                $this->assertDownloadedHash($browser, $linked_upload, $forbidden_hash, $plugin_name . '・リンク削除後・編集者');
+            }
+
+            $browser->loginAs($approver)->visit('/');
+            foreach ($linked_uploads as $plugin_name => $linked_upload) {
+                // forbidden
+                $this->assertDownloadedHash($browser, $linked_upload, $forbidden_hash, $plugin_name . '・リンク削除後・承認者');
+            }
+
+            $browser->loginAs($moderator)->visit('/');
+            foreach ($linked_uploads as $plugin_name => $linked_upload) {
+                // ダウンロード可
+                $this->assertDownloadedHash($browser, $linked_upload, $actual_hashes[$plugin_name], $plugin_name . '・リンク削除後・モデレータ');
+            }
+
+            $browser->logout();
+        });
+
+        // （公開後）連携記事を削除
+        //
+        foreach ($published_posts as $plugin_name => $published_post) {
+            $published_post->delete();
+            $trashed_post = $published_post->newQueryWithoutScopes()->whereKey($published_post->id)->first();
+            $this->assertNotNull($trashed_post, $plugin_name . 'の投稿を論理削除したこと');
+            $this->assertNotNull($trashed_post->deleted_at, $plugin_name . 'の投稿のdeleted_atが設定されていること');
+        }
+
+        $this->browse(function (Browser $browser) use ($linked_uploads, $actual_hashes, $editor, $approver, $moderator, $forbidden_hash) {
+            $browser->logout()->visit('/');
+            foreach ($linked_uploads as $plugin_name => $linked_upload) {
+                // forbidden
+                $this->assertDownloadedHash($browser, $linked_upload, $forbidden_hash, $plugin_name . '・投稿削除後・未ログイン');
+            }
+
+            $browser->loginAs($editor)->visit('/');
+            foreach ($linked_uploads as $plugin_name => $linked_upload) {
+                // forbidden
+                $this->assertDownloadedHash($browser, $linked_upload, $forbidden_hash, $plugin_name . '・投稿削除後・編集者');
+            }
+
+            $browser->loginAs($approver)->visit('/');
+            foreach ($linked_uploads as $plugin_name => $linked_upload) {
+                // forbidden
+                $this->assertDownloadedHash($browser, $linked_upload, $forbidden_hash, $plugin_name . '・投稿削除後・承認者');
+            }
+
+            $browser->loginAs($moderator)->visit('/');
+            foreach ($linked_uploads as $plugin_name => $linked_upload) {
+                // ダウンロード可
+                $this->assertDownloadedHash($browser, $linked_upload, $actual_hashes[$plugin_name], $plugin_name . '・投稿削除後・モデレータ');
+            }
+
+            $browser->logout();
+        });
     }
 
     /**
