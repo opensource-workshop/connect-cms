@@ -507,14 +507,19 @@ class FormsPluginLinkageTest extends DuskTestCase
         }
 
         if ($with_attachment) {
-            $this->assertTemporaryLinkedAttachmentPermission($linked_uploads);
+            $published_posts = [
+                'blogs' => $blog_post,
+                'bbses' => $bbs_post,
+                'faqs' => $faq_post,
+            ];
+            $this->assertTemporaryLinkedAttachmentPermission($linked_uploads, $published_posts);
         }
     }
 
     /**
-     * 連携直後の一時保存記事に含まれる添付ファイルについて権限別のダウンロード可否を検証する
+     * 連携した記事に含まれる添付ファイルについて権限別のダウンロード可否を検証する
      */
-    private function assertTemporaryLinkedAttachmentPermission(array $linked_uploads)
+    private function assertTemporaryLinkedAttachmentPermission(array $linked_uploads, array $published_posts = [])
     {
         $editor = $this->createTemporaryAccessUser('role_reporter');
         $approver = $this->createTemporaryAccessUser('role_approval');
@@ -554,6 +559,51 @@ class FormsPluginLinkageTest extends DuskTestCase
 
             $browser->logout();
         });
+
+        // 公開後テスト
+        //
+        if (!empty($published_posts)) {
+            // 記事を公開状態にする
+            //
+            foreach ($published_posts as $plugin_name => $published_post) {
+                $published_post->status = StatusType::active;
+                // bbses に posted_at なし
+                if ($plugin_name !== 'bbses') {
+                    $published_post->posted_at = now()->subMinute();
+                }
+                $published_post->save();
+
+                $this->assertEquals(StatusType::active, $published_post->fresh()->status, $plugin_name . 'の連携した記事が公開状態であること');
+            }
+
+            $this->browse(function (Browser $browser) use ($linked_uploads, $actual_hashes, $editor, $approver, $moderator) {
+                $browser->logout()->visit('/');
+                foreach ($linked_uploads as $plugin_name => $linked_upload) {
+                    // ダウンロード可
+                    $this->assertDownloadedHash($browser, $linked_upload, $actual_hashes[$plugin_name], $plugin_name . '・公開後・未ログイン');
+                }
+
+                $browser->loginAs($editor)->visit('/');
+                foreach ($linked_uploads as $plugin_name => $linked_upload) {
+                    // ダウンロード可
+                    $this->assertDownloadedHash($browser, $linked_upload, $actual_hashes[$plugin_name], $plugin_name . '・公開後・編集者');
+                }
+
+                $browser->loginAs($approver)->visit('/');
+                foreach ($linked_uploads as $plugin_name => $linked_upload) {
+                    // ダウンロード可
+                    $this->assertDownloadedHash($browser, $linked_upload, $actual_hashes[$plugin_name], $plugin_name . '・公開後・承認者');
+                }
+
+                $browser->loginAs($moderator)->visit('/');
+                foreach ($linked_uploads as $plugin_name => $linked_upload) {
+                    // ダウンロード可
+                    $this->assertDownloadedHash($browser, $linked_upload, $actual_hashes[$plugin_name], $plugin_name . '・公開後・モデレータ');
+                }
+
+                $browser->logout();
+            });
+        }
     }
 
     /**
@@ -575,6 +625,7 @@ class FormsPluginLinkageTest extends DuskTestCase
 
     /**
      * /file/{id} のレスポンス実体が期待ハッシュと一致すること（同じファイルだよね）を検証する
+     * （/file/{id}/のURL直打ちでチェック）
      */
     private function assertDownloadedHash(Browser $browser, Uploads $linked_upload, $expected_hash, $role_label)
     {
