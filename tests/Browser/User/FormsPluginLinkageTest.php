@@ -512,7 +512,7 @@ class FormsPluginLinkageTest extends DuskTestCase
     }
 
     /**
-     * 一時保存の連携添付について権限別のダウンロード可否を検証する
+     * 連携直後の一時保存記事に含まれる添付ファイルについて権限別のダウンロード可否を検証する
      */
     private function assertTemporaryLinkedAttachmentPermission(array $linked_uploads)
     {
