@@ -532,6 +532,8 @@ class FormsPluginLinkageTest extends DuskTestCase
             $actual_hashes[$plugin_name] = hash('sha256', Storage::get($this->getDirectory($linked_upload->id) . '/' . $linked_upload->id . '.' . $linked_upload->extension));
         }
 
+        // 連携直後テスト（連携直後の記事は一時保存。その状態での記事内添付ファイルのダウンロード可否テスト）
+        //
         $this->browse(function (Browser $browser) use ($linked_uploads, $actual_hashes, $editor, $approver, $moderator, $forbidden_hash) {
             $browser->logout()->visit('/');
             foreach ($linked_uploads as $plugin_name => $linked_upload) {
@@ -560,12 +562,11 @@ class FormsPluginLinkageTest extends DuskTestCase
             $browser->logout();
         });
 
-        // 公開後テスト
-        //
         if (!empty($published_posts)) {
-            // 記事を公開状態にする
+            // 公開後テスト
             //
             foreach ($published_posts as $plugin_name => $published_post) {
+                // 公開状態に変更
                 $published_post->status = StatusType::active;
                 // bbses に posted_at なし
                 if ($plugin_name !== 'bbses') {
@@ -599,6 +600,49 @@ class FormsPluginLinkageTest extends DuskTestCase
                 foreach ($linked_uploads as $plugin_name => $linked_upload) {
                     // ダウンロード可
                     $this->assertDownloadedHash($browser, $linked_upload, $actual_hashes[$plugin_name], $plugin_name . '・公開後・モデレータ');
+                }
+
+                $browser->logout();
+            });
+
+            // （公開後）未来記事テスト
+            //
+            $future_posted_at = now()->addDay();
+            $future_plugin_names = ['blogs', 'faqs'];
+            foreach ($future_plugin_names as $plugin_name) {
+                // 未来日時に変更
+                $published_posts[$plugin_name]->posted_at = $future_posted_at;
+                $published_posts[$plugin_name]->save();
+
+                $this->assertTrue(
+                    $published_posts[$plugin_name]->fresh()->posted_at->gt(now()),
+                    $plugin_name . 'の連携した公開記事の posted_at が未来日時であること'
+                );
+            }
+
+            $this->browse(function (Browser $browser) use ($linked_uploads, $actual_hashes, $editor, $approver, $moderator, $forbidden_hash, $future_plugin_names) {
+                $browser->logout()->visit('/');
+                foreach ($future_plugin_names as $plugin_name) {
+                    // forbidden
+                    $this->assertDownloadedHash($browser, $linked_uploads[$plugin_name], $forbidden_hash, $plugin_name . '・未来記事・未ログイン');
+                }
+
+                $browser->loginAs($editor)->visit('/');
+                foreach ($future_plugin_names as $plugin_name) {
+                    // forbidden
+                    $this->assertDownloadedHash($browser, $linked_uploads[$plugin_name], $forbidden_hash, $plugin_name . '・未来記事・編集者');
+                }
+
+                $browser->loginAs($moderator)->visit('/');
+                foreach ($future_plugin_names as $plugin_name) {
+                    // ダウンロード可
+                    $this->assertDownloadedHash($browser, $linked_uploads[$plugin_name], $actual_hashes[$plugin_name], $plugin_name . '・未来記事・モデレータ');
+                }
+
+                $browser->loginAs($approver)->visit('/');
+                foreach ($future_plugin_names as $plugin_name) {
+                    // ダウンロード可
+                    $this->assertDownloadedHash($browser, $linked_uploads[$plugin_name], $actual_hashes[$plugin_name], $plugin_name . '・未来記事・承認者');
                 }
 
                 $browser->logout();
