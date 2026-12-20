@@ -10,6 +10,7 @@ use App\Enums\StatusType;
 use App\Models\Common\Buckets;
 use App\Models\Common\Frame;
 use App\Models\Common\Uploads;
+use App\Models\Core\UsersRoles;
 use App\Models\User\Bbses\Bbs;
 use App\Models\User\Bbses\BbsPost;
 use App\Models\User\Blogs\Blogs;
@@ -20,6 +21,7 @@ use App\Models\User\Forms\Forms;
 use App\Models\User\Forms\FormsColumns;
 use App\Models\User\Forms\FormsInputCols;
 use App\Models\User\Forms\FormsInputs;
+use App\User;
 use Illuminate\Support\Facades\Storage;
 use Laravel\Dusk\Browser;
 use Tests\DuskTestCase;
@@ -62,6 +64,9 @@ class FormsPluginLinkageTest extends DuskTestCase
 
     /** @var FormsColumns ファイル項目 */
     private $file_column;
+
+    /** @var array 作成した権限テストユーザ */
+    private $temporary_access_users = [];
 
     /**
      * 添付ファイルありでフォームのブログ・掲示板・FAQ連携を検証する
@@ -385,6 +390,7 @@ class FormsPluginLinkageTest extends DuskTestCase
     private function assertLinkagePosts($with_attachment = true)
     {
         $title = 'フォーム「連携テストフォーム」から連携';
+        $linked_uploads = [];
 
         // blog
         //
@@ -404,6 +410,8 @@ class FormsPluginLinkageTest extends DuskTestCase
             $this->assertSame(1, preg_match('/\/file\/(\d+)/', $blog_text, $matches));
             $linked_upload = Uploads::find((int) $matches[1]);
             $this->assertNotNull($linked_upload, 'ブログ連携本文のアップロードファイルレコードがありません。');
+            $linked_uploads['blogs'] = $linked_upload;
+
             $this->assertNotEquals($this->form_frame->page_id, $linked_upload->page_id);
             // 同じバケツを2つのページに配置し、片方だけを連携先に選んだとき、複製ファイルの page_id が選んだフレームのページになる
             $this->assertEquals($this->blogs_frame->page_id, $linked_upload->page_id, 'ブログ連携本文のアップロードファイルのページIDが、選択したブログフレームのページIDであること。');
@@ -441,6 +449,11 @@ class FormsPluginLinkageTest extends DuskTestCase
         if ($with_attachment) {
             $this->assertMatchesRegularExpression('/<a href="[^"]+\/file\/\d+"[^>]*>ドキュメント\.pdf<\/a>/', $bbs_body);
 
+            $this->assertSame(1, preg_match('/\/file\/(\d+)/', $bbs_body, $matches));
+            $linked_upload = Uploads::find((int) $matches[1]);
+            $this->assertNotNull($linked_upload, 'BBS連携本文のアップロードファイルレコードがありません。');
+            $linked_uploads['bbses'] = $linked_upload;
+
             $this->browse(function (Browser $browser) {
                 $browser->visit('/test/linkage-bbs')
                         ->screenshot('user/forms/linkage/images/bbs_linkage_with_attachment');
@@ -470,6 +483,11 @@ class FormsPluginLinkageTest extends DuskTestCase
         if ($with_attachment) {
             $this->assertMatchesRegularExpression('/<a href="[^"]+\/file\/\d+"[^>]*>ドキュメント\.pdf<\/a>/', $faq_text);
 
+            $this->assertSame(1, preg_match('/\/file\/(\d+)/', $faq_text, $matches));
+            $linked_upload = Uploads::find((int) $matches[1]);
+            $this->assertNotNull($linked_upload, 'FAQ連携本文のアップロードファイルレコードがありません。');
+            $linked_uploads['faqs'] = $linked_upload;
+
             $this->browse(function (Browser $browser) use ($faq_post) {
                 $browser->visit('/test/linkage-faq')
                         ->click('#button_collapse_faq' . $faq_post->id)
@@ -487,8 +505,95 @@ class FormsPluginLinkageTest extends DuskTestCase
                         ->screenshot('user/forms/linkage/images/faq_linkage_no_attachment');
             });
         }
+
+        if ($with_attachment) {
+            $this->assertTemporaryLinkedAttachmentPermission($linked_uploads);
+        }
     }
 
+    /**
+     * 一時保存の連携添付について権限別のダウンロード可否を検証する
+     */
+    private function assertTemporaryLinkedAttachmentPermission(array $linked_uploads)
+    {
+        $editor = $this->createTemporaryAccessUser('role_reporter');
+        $approver = $this->createTemporaryAccessUser('role_approval');
+        $moderator = $this->createTemporaryAccessUser('role_article');
+
+        $forbidden_hash = hash('sha256', file_get_contents(storage_path(config('connect.forbidden_image_path'))));
+        $actual_hashes = [];
+
+        foreach ($linked_uploads as $plugin_name => $linked_upload) {
+            $actual_hashes[$plugin_name] = hash('sha256', Storage::get($this->getDirectory($linked_upload->id) . '/' . $linked_upload->id . '.' . $linked_upload->extension));
+        }
+
+        $this->browse(function (Browser $browser) use ($linked_uploads, $actual_hashes, $editor, $approver, $moderator, $forbidden_hash) {
+            $browser->logout()->visit('/');
+            foreach ($linked_uploads as $plugin_name => $linked_upload) {
+                // forbidden
+                $this->assertDownloadedHash($browser, $linked_upload, $forbidden_hash, $plugin_name . '・未ログイン');
+            }
+
+            $browser->loginAs($editor)->visit('/');
+            foreach ($linked_uploads as $plugin_name => $linked_upload) {
+                // forbidden
+                $this->assertDownloadedHash($browser, $linked_upload, $forbidden_hash, $plugin_name . '・編集者');
+            }
+
+            $browser->loginAs($approver)->visit('/');
+            foreach ($linked_uploads as $plugin_name => $linked_upload) {
+                // forbidden
+                $this->assertDownloadedHash($browser, $linked_upload, $forbidden_hash, $plugin_name . '・承認者');
+            }
+
+            $browser->loginAs($moderator)->visit('/');
+            foreach ($linked_uploads as $plugin_name => $linked_upload) {
+                // ダウンロード可
+                $this->assertDownloadedHash($browser, $linked_upload, $actual_hashes[$plugin_name], $plugin_name . '・モデレータ');
+            }
+
+            $browser->logout();
+        });
+    }
+
+    /**
+     * 指定ロールを持つテストユーザを作成する
+     */
+    private function createTemporaryAccessUser($role_name)
+    {
+        $user = User::factory()->create();
+        UsersRoles::factory()->create([
+            'users_id' => $user->id,
+            'target' => 'base',
+            'role_name' => $role_name,
+            'role_value' => 1,
+        ]);
+        $this->temporary_access_users[] = $user->id;
+
+        return $user;
+    }
+
+    /**
+     * /file/{id} のレスポンス実体が期待ハッシュと一致すること（同じファイルだよね）を検証する
+     */
+    private function assertDownloadedHash(Browser $browser, Uploads $linked_upload, $expected_hash, $role_label)
+    {
+        $script = "var done = arguments[arguments.length - 1];"
+            . "fetch('/file/" . (int) $linked_upload->id . "', {credentials: 'same-origin'})"
+            . ".then(function(response){ return response.arrayBuffer().then(function(buffer){"
+            . "done({status:response.status, bytes:Array.from(new Uint8Array(buffer))});"
+            . "}); }).catch(function(error){ done({error:String(error), bytes:[]}); });";
+
+        $result = $browser->driver->executeAsyncScript($script);
+        $this->assertArrayHasKey('bytes', $result, $role_label . 'のレスポンス取得');
+
+        $bytes = '';
+        foreach ($result['bytes'] as $byte) {
+            $bytes .= chr((int) $byte);
+        }
+
+        $this->assertEquals($expected_hash, hash('sha256', $bytes), $role_label . 'の連携した添付ファイルの取得可否');
+    }
     /**
      * CRLFをLFへ正規化する
      */
@@ -496,5 +601,15 @@ class FormsPluginLinkageTest extends DuskTestCase
     {
         $text = str_replace("\r\n", "\n", $text);
         return str_replace("\r", "\n", $text);
+    }
+
+    protected function tearDown(): void
+    {
+        if (!empty($this->temporary_access_users)) {
+            UsersRoles::whereIn('users_id', $this->temporary_access_users)->delete();
+            User::whereIn('id', $this->temporary_access_users)->delete();
+        }
+
+        parent::tearDown();
     }
 }
