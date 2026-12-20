@@ -407,9 +407,19 @@ class FormsPluginLinkageTest extends DuskTestCase
             $this->assertNotEquals($this->form_frame->page_id, $linked_upload->page_id);
             // 同じバケツを2つのページに配置し、片方だけを連携先に選んだとき、複製ファイルの page_id が選んだフレームのページになる
             $this->assertEquals($this->blogs_frame->page_id, $linked_upload->page_id, 'ブログ連携本文のアップロードファイルのページIDが、選択したブログフレームのページIDであること。');
+
+            $this->browse(function (Browser $browser) {
+                $browser->visit('/test/linkage-blog')
+                        ->screenshot('user/forms/linkage/images/blog_linkage_with_attachment');
+            });
         } else {
             $this->assertStringNotContainsString('/file/', $blog_text);
             $this->assertStringNotContainsString('ドキュメント.pdf', $blog_text);
+
+            $this->browse(function (Browser $browser) {
+                $browser->visit('/test/linkage-blog')
+                        ->screenshot('user/forms/linkage/images/blog_linkage_no_attachment');
+            });
         }
 
         // bbs
@@ -430,9 +440,19 @@ class FormsPluginLinkageTest extends DuskTestCase
         $this->assertStringContainsString('3行目の本文です。', $bbs_body);
         if ($with_attachment) {
             $this->assertMatchesRegularExpression('/<a href="[^"]+\/file\/\d+"[^>]*>ドキュメント\.pdf<\/a>/', $bbs_body);
+
+            $this->browse(function (Browser $browser) {
+                $browser->visit('/test/linkage-bbs')
+                        ->screenshot('user/forms/linkage/images/bbs_linkage_with_attachment');
+            });
         } else {
             $this->assertStringNotContainsString('/file/', $bbs_body);
             $this->assertStringNotContainsString('ドキュメント.pdf', $bbs_body);
+
+             $this->browse(function (Browser $browser) {
+                $browser->visit('/test/linkage-bbs')
+                        ->screenshot('user/forms/linkage/images/bbs_linkage_no_attachment');
+            });
         }
 
         // faq
@@ -449,9 +469,23 @@ class FormsPluginLinkageTest extends DuskTestCase
         $this->assertStringContainsString('3行目の本文です。', $faq_text);
         if ($with_attachment) {
             $this->assertMatchesRegularExpression('/<a href="[^"]+\/file\/\d+"[^>]*>ドキュメント\.pdf<\/a>/', $faq_text);
+
+            $this->browse(function (Browser $browser) use ($faq_post) {
+                $browser->visit('/test/linkage-faq')
+                        ->click('#button_collapse_faq' . $faq_post->id)
+                        ->pause(500)
+                        ->screenshot('user/forms/linkage/images/faq_linkage_with_attachment');
+            });
         } else {
             $this->assertStringNotContainsString('/file/', $faq_text);
             $this->assertStringNotContainsString('ドキュメント.pdf', $faq_text);
+
+            $this->browse(function (Browser $browser) use ($faq_post) {
+                $browser->visit('/test/linkage-faq')
+                        ->click('#button_collapse_faq' . $faq_post->id)
+                        ->pause(500)
+                        ->screenshot('user/forms/linkage/images/faq_linkage_no_attachment');
+            });
         }
     }
 
