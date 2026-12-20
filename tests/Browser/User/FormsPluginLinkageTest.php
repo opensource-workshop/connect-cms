@@ -702,6 +702,11 @@ class FormsPluginLinkageTest extends DuskTestCase
             $browser->logout();
         });
 
+        // （公開後）/file/2 と /file/20 の判定境界テスト
+        //
+        // /file/2を含む連携記事は blog だったので blog を指定
+        $this->assertFileIdPrefixBoundary($linked_uploads['blogs'], $published_posts['blogs']);
+
         // （公開後）連携記事を削除
         //
         foreach ($published_posts as $plugin_name => $published_post) {
@@ -796,5 +801,74 @@ class FormsPluginLinkageTest extends DuskTestCase
         }
 
         parent::tearDown();
+    }
+
+    /**
+     * /file/2 の判定が /file/20 を参照する投稿に影響されないことを検証する
+     */
+    private function assertFileIdPrefixBoundary(Uploads $linked_upload, BlogsPosts $linked_post)
+    {
+        $this->assertSame(2, $linked_upload->id, '連携したブログ添付のアップロードIDが2であること');
+
+        // 基となる連携記事から /file/2 を消し、代わりに /file/20 を本文へ含める。
+        // このとき /file/2 を参照しなくなった基の記事内の /file/20 で誤判定しないことを検証する。
+        $linked_post->status = StatusType::active;
+        $linked_post->posted_at = now()->subMinute();
+        // 記事上書きで対応
+        $linked_post->post_text = '<p>/file/20の判定境界テスト</p><a href="/file/20">/file/20を参照</a>';
+        $linked_post->save();
+
+        $updated_post = $linked_post->fresh();
+        $this->assertStringNotContainsString('/file/2"', $updated_post->post_text, '基の記事本文から /file/2 を削除したこと');
+        $this->assertStringContainsString('/file/20', $updated_post->post_text, '基の記事本文に /file/20 を含めたこと');
+
+        // ダミーファイル /file/20
+        //
+        $decoy_upload = new Uploads();
+        $decoy_upload->id = 20;
+        $decoy_upload->client_original_name = 'prefix-decoy.pdf';
+        $decoy_upload->mimetype = 'application/pdf';
+        $decoy_upload->extension = 'pdf';
+        $decoy_upload->size = 12;
+        $decoy_upload->plugin_name = 'blogs';
+        $decoy_upload->page_id = $linked_upload->page_id;
+        $decoy_upload->temporary_flag = 0;
+        $decoy_upload->check_method = 'canDownload';
+        $decoy_upload->save();
+
+        Storage::put(
+            $this->getDirectory($decoy_upload->id) . '/' . $decoy_upload->id . '.' . $decoy_upload->extension,
+            'prefix decoy file'
+        );
+
+        $actual_hash = hash('sha256', Storage::get($this->getDirectory($linked_upload->id) . '/' . $linked_upload->id . '.' . $linked_upload->extension));
+        $forbidden_hash = hash('sha256', file_get_contents(storage_path(config('connect.forbidden_image_path'))));
+
+        $editor = $this->createTemporaryAccessUser('role_reporter');
+        $approver = $this->createTemporaryAccessUser('role_approval');
+        $moderator = $this->createTemporaryAccessUser('role_article');
+
+        $this->browse(function (Browser $browser) use ($linked_upload, $actual_hash, $forbidden_hash, $editor, $approver, $moderator) {
+            $browser->logout()->visit('/');
+            // forbidden
+            $this->assertDownloadedHash($browser, $linked_upload, $forbidden_hash, 'ファイルID境界・未ログイン');
+
+            $browser->loginAs($editor)->visit('/');
+            // forbidden
+            $this->assertDownloadedHash($browser, $linked_upload, $forbidden_hash, 'ファイルID境界・編集者');
+
+            $browser->loginAs($approver)->visit('/');
+            // forbidden
+            $this->assertDownloadedHash($browser, $linked_upload, $forbidden_hash, 'ファイルID境界・承認者');
+
+            $browser->loginAs($moderator)->visit('/');
+            // ダウンロード可
+            $this->assertDownloadedHash($browser, $linked_upload, $actual_hash, 'ファイルID境界・モデレータ');
+
+            $browser->logout();
+        });
+
+        Storage::delete($this->getDirectory($decoy_upload->id) . '/' . $decoy_upload->id . '.' . $decoy_upload->extension);
+        $decoy_upload->delete();
     }
 }
