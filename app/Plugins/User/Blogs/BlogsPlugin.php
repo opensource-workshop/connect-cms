@@ -33,8 +33,9 @@ use App\Enums\BlogNoticeEmbeddedTag;
 use App\Enums\NoticeEmbeddedTag;
 use App\Enums\ShowType;
 use App\Enums\StatusType;
-
+use App\Models\Common\Uploads;
 use App\Rules\CustomValiWysiwygMax;
+use App\Traits\CanDownloadByPostReference;
 use App\Utilities\String\StringUtils;
 
 /**
@@ -54,6 +55,7 @@ use App\Utilities\String\StringUtils;
  */
 class BlogsPlugin extends UserPluginBase
 {
+    use CanDownloadByPostReference;
 
     /* オブジェクト変数 */
 
@@ -1723,5 +1725,24 @@ EOD;
 
         $count = Like::saveLike($this->frame->plugin_name, $blog_frame->blogs_id, $id);
         return $count;
+    }
+
+    /**
+     * ダウンロードできるか（ファイルダウンロード処理から呼ばれる）
+     *
+     * @param \Illuminate\Http\Request $request リクエスト
+     * @param Uploads $upload アップロードファイル
+     * @return array
+     * @see \App\Http\Controllers\Core\UploadController::callCheckMethod()
+     */
+    public static function canDownload($request, Uploads $upload): array
+    {
+        return self::canDownloadByPostReference($upload, [
+            'posts_table'   => 'blogs_posts',
+            'bucket_table'  => 'blogs',
+            'bucket_fk'     => 'blogs_id',
+            'body_columns'  => ['post_text', 'post_text2'],
+            'has_posted_at' => true,
+        ]);
     }
 }
