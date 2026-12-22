@@ -54,8 +54,21 @@ trait CanDownloadByPostReference
             //
             // 承認待ち記事のファイルも見れて、未来を含む公開記事のファイルも見れる（UserPluginBase::appendAuthWhereBase と同じ基準）
             $query->WhereIn("{$posts}.status", [StatusType::active, StatusType::approval_pending]);
+        } elseif (Auth::check() && Auth::user()->can('role_reporter')) {
+            // 編集者
+            //
+            $query->where(function ($query) use ($posts, $def) {
+                $query->where("{$posts}.status", StatusType::active);
+
+                if ($def['has_posted_at']) {
+                    $query->where("{$posts}.posted_at", '<=', Carbon::now());
+                }
+
+                // 自分の全ステータス記事の取得（UserPluginBase::appendAuthWhereBase と同じ基準）
+                $query->orWhere($posts . '.created_id', Auth::user()->id);
+            });
         } else {
-            // 未ログイン、ゲスト、編集者
+            // 未ログイン、ゲスト
             //
             $query->where("{$posts}.status", StatusType::active);
 
