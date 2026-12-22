@@ -2,6 +2,7 @@
 
 namespace Tests\Browser\User;
 
+use App\Enums\AreaType;
 use App\Enums\FormColumnType;
 use App\Enums\FormMode;
 use App\Enums\FormStatusType;
@@ -142,10 +143,10 @@ class FormsPluginLinkageTest extends DuskTestCase
         Uploads::truncate();
         Storage::deleteDirectory(config('connect.directory_base'));
 
-        $this->initPlugin(PluginName::getPluginName(PluginName::forms), '/test/form-linkage', 2);
-        $this->initPlugin(PluginName::getPluginName(PluginName::blogs), '/test/linkage-blog', 2);
-        $this->initPlugin(PluginName::getPluginName(PluginName::bbses), '/test/linkage-bbs', 2);
-        $this->initPlugin(PluginName::getPluginName(PluginName::faqs), '/test/linkage-faq', 2);
+        $this->initPlugin(PluginName::getPluginName(PluginName::forms), '/test/form-linkage', AreaType::main);
+        $this->initPlugin(PluginName::getPluginName(PluginName::blogs), '/test/linkage-blog', AreaType::main);
+        $this->initPlugin(PluginName::getPluginName(PluginName::bbses), '/test/linkage-bbs', AreaType::main);
+        $this->initPlugin(PluginName::getPluginName(PluginName::faqs), '/test/linkage-faq', AreaType::main);
     }
 
     /**
@@ -156,7 +157,7 @@ class FormsPluginLinkageTest extends DuskTestCase
         $this->createTarget(PluginName::getPluginName(PluginName::blogs), 'linkage-blog', '連携先ブログ', new Blogs());
 
         // 同じバケツを別ページにも配置
-        $this->addPluginFirst(PluginName::getPluginName(PluginName::blogs), '/test/linkage-blog2', 2);
+        $this->addPluginFirst(PluginName::getPluginName(PluginName::blogs), '/test/linkage-blog2', AreaType::main);
         $this->test_frame->bucket_id = $this->blogs_frame->bucket_id;
         $this->test_frame->save();
         $this->second_blogs_frame = Frame::find($this->test_frame->id);
@@ -164,7 +165,7 @@ class FormsPluginLinkageTest extends DuskTestCase
         $this->createTarget(PluginName::getPluginName(PluginName::bbses), 'linkage-bbs', '連携先掲示板', new Bbs());
 
         // 同じバケツを別ページにも配置
-        $this->addPluginFirst(PluginName::getPluginName(PluginName::bbses), '/test/linkage-bbs2', 2);
+        $this->addPluginFirst(PluginName::getPluginName(PluginName::bbses), '/test/linkage-bbs2', AreaType::main);
         $this->test_frame->bucket_id = $this->bbses_frame->bucket_id;
         $this->test_frame->save();
         $this->second_bbses_frame = Frame::find($this->test_frame->id);
@@ -177,7 +178,7 @@ class FormsPluginLinkageTest extends DuskTestCase
      */
     private function createTarget($plugin_name, $linkage_name, $bucket_name, $target)
     {
-        $this->addPluginFirst($plugin_name, '/test/' . $linkage_name, 2);
+        $this->addPluginFirst($plugin_name, '/test/' . $linkage_name, AreaType::main);
 
         $bucket = Buckets::create([
             'bucket_name' => $bucket_name,
