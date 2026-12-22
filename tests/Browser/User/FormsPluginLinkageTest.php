@@ -186,6 +186,7 @@ class FormsPluginLinkageTest extends DuskTestCase
         $other_post->contents_id = $other_post->id;
         $other_post->save();
 
+        // 自分の記事と添付ファイルを閲覧できることを検証
         $this->assertPagePermissionLinkedPostAndFile(
             '/test/linkage-blog',
             $blog_post->post_title,
