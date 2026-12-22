@@ -939,31 +939,6 @@ class FormsPluginLinkageTest extends DuskTestCase
     }
 
     /**
-     * CRLFをLFへ正規化する
-     */
-    private function normalizeLineEndings($text)
-    {
-        $text = str_replace("\r\n", "\n", $text);
-        return str_replace("\r", "\n", $text);
-    }
-
-    protected function tearDown(): void
-    {
-        if ($this->editor_group_id) {
-            PageRole::where('group_id', $this->editor_group_id)->delete();
-            GroupUser::where('group_id', $this->editor_group_id)->delete();
-            Group::whereKey($this->editor_group_id)->delete();
-        }
-
-        if (!empty($this->temporary_access_users)) {
-            UsersRoles::whereIn('users_id', $this->temporary_access_users)->delete();
-            User::whereIn('id', $this->temporary_access_users)->delete();
-        }
-
-        parent::tearDown();
-    }
-
-    /**
      * /file/2 の判定が /file/20 を参照する投稿に影響されないことを検証する
      */
     private function assertFileIdPrefixBoundary(Uploads $linked_upload, BlogsPosts $linked_post)
@@ -1030,5 +1005,30 @@ class FormsPluginLinkageTest extends DuskTestCase
 
         Storage::delete($this->getDirectory($decoy_upload->id) . '/' . $decoy_upload->id . '.' . $decoy_upload->extension);
         $decoy_upload->delete();
+    }
+
+    /**
+     * CRLFをLFへ正規化する
+     */
+    private function normalizeLineEndings($text)
+    {
+        $text = str_replace("\r\n", "\n", $text);
+        return str_replace("\r", "\n", $text);
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->editor_group_id) {
+            PageRole::where('group_id', $this->editor_group_id)->delete();
+            GroupUser::where('group_id', $this->editor_group_id)->delete();
+            Group::whereKey($this->editor_group_id)->delete();
+        }
+
+        if (!empty($this->temporary_access_users)) {
+            UsersRoles::whereIn('users_id', $this->temporary_access_users)->delete();
+            User::whereIn('id', $this->temporary_access_users)->delete();
+        }
+
+        parent::tearDown();
     }
 }
