@@ -571,8 +571,8 @@ class FormsPluginLinkageTest extends DuskTestCase
 
              $this->browse(function (Browser $browser) {
                 $browser->visit('/test/linkage-bbs')
-                        ->screenshot('user/forms/linkage/images/bbs_linkage_no_attachment');
-            });
+                    ->screenshot('user/forms/linkage/images/bbs_linkage_no_attachment');
+             });
         }
 
         // faq
