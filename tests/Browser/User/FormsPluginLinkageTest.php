@@ -10,6 +10,9 @@ use App\Enums\PluginName;
 use App\Enums\StatusType;
 use App\Models\Common\Buckets;
 use App\Models\Common\Frame;
+use App\Models\Common\Group;
+use App\Models\Common\GroupUser;
+use App\Models\Common\PageRole;
 use App\Models\Common\Uploads;
 use App\Models\Core\UsersRoles;
 use App\Models\User\Bbses\Bbs;
@@ -69,6 +72,9 @@ class FormsPluginLinkageTest extends DuskTestCase
     /** @var array 作成した権限テストユーザ */
     private $temporary_access_users = [];
 
+    /** @var int 編集者テスト用グループID */
+    private $editor_group_id;
+
     /**
      * 添付ファイルありでフォームのブログ・掲示板・FAQ連携を検証する
      *
@@ -120,6 +126,105 @@ class FormsPluginLinkageTest extends DuskTestCase
         $this->login(1);
         $this->registerOtherPlugins();
         $this->assertLinkagePosts(false);
+    }
+
+    /**
+     * ページ権限で編集者になった連携者が、自分の記事と添付ファイルを閲覧できることを検証する
+     *
+     * @group user
+     */
+    public function testPagePermissionOwnLinkedPostIsVisibleAndAttachmentDownloadable()
+    {
+        // 準備
+        //
+        $this->init();
+
+        $this->login(1);
+        $this->createLinkageTargets();
+        $this->createForm();
+        $this->configureLinkage();
+
+        $this->logout();
+        $this->submitForm(true);
+
+        $member = User::findOrFail(1);
+        $this->configurePagePermissionsForLinkedPages($member, [
+            $this->blogs_frame,
+            $this->bbses_frame,
+            $this->faqs_frame,
+        ]);
+
+        // 連携テスト
+        //
+        $this->login(1);
+        $this->registerOtherPlugins();
+
+        // blog：連携記事
+        //
+        $blogs_id = Blogs::where('bucket_id', $this->blogs_frame->bucket_id)->first()->id;
+        $blog_post = BlogsPosts::where('blogs_id', $blogs_id)
+            ->where('post_title', 'フォーム「連携テストフォーム」から連携')
+            ->latest('id')
+            ->first();
+        $this->assertNotNull($blog_post, '連携した記事が作成されていること');
+        $this->assertEquals(1, $blog_post->created_id, '連携した記事の作成者が、連携者本人であること');
+        $this->assertEquals(StatusType::temporary, $blog_post->status);
+
+        // blog：他の利用者の記事
+        //
+        $other_user = User::factory()->create();
+        $this->temporary_access_users[] = $other_user->id;
+        $other_post = BlogsPosts::create([
+            'blogs_id' => $blogs_id,
+            'post_title' => '他の利用者の一時保存記事',
+            'posted_at' => now(),
+            'post_text' => '他の利用者の記事',
+            'read_more_flag' => 0,
+            'status' => StatusType::temporary,
+            'created_id' => $other_user->id,
+        ]);
+        $other_post->contents_id = $other_post->id;
+        $other_post->save();
+
+        $this->assertPagePermissionLinkedPostAndFile(
+            '/test/linkage-blog',
+            $blog_post->post_title,
+            $blog_post->post_text,
+            'ページ権限（編集者）・ブログ連携者本人'
+        );
+
+        // bbs
+        //
+        $bbs_post = BbsPost::where('bbs_id', Bbs::where('bucket_id', $this->bbses_frame->bucket_id)->first()->id)
+            ->where('title', 'フォーム「連携テストフォーム」から連携')
+            ->latest('id')
+            ->first();
+        $this->assertNotNull($bbs_post, '掲示板に連携した記事が作成されていること');
+        $this->assertEquals(1, $bbs_post->created_id, '掲示板連携記事の作成者が連携者本人であること');
+        $this->assertEquals(StatusType::temporary, $bbs_post->status);
+        $this->assertPagePermissionLinkedPostAndFile(
+            '/test/linkage-bbs',
+            $bbs_post->title,
+            $bbs_post->body,
+            'ページ権限（編集者）・掲示板連携者本人'
+        );
+
+        // faq
+        //
+        $faq_post = FaqsPosts::where('faqs_id', Faqs::where('bucket_id', $this->faqs_frame->bucket_id)->first()->id)
+            ->where('post_title', 'フォーム「連携テストフォーム」から連携')
+            ->latest('id')
+            ->first();
+        $this->assertNotNull($faq_post, 'FAQに連携した記事が作成されていること');
+        $this->assertEquals(1, $faq_post->created_id, 'FAQ連携記事の作成者が連携者本人であること');
+        $this->assertEquals(StatusType::temporary, $faq_post->status);
+        $this->assertPagePermissionLinkedPostAndFile(
+            '/test/linkage-faq',
+            $faq_post->post_title,
+            $faq_post->post_text,
+            'ページ権限（編集者）・FAQ連携者本人',
+            '#button_collapse_faq' . $faq_post->id
+        );
     }
 
     /**
@@ -764,6 +869,53 @@ class FormsPluginLinkageTest extends DuskTestCase
     }
 
     /**
+     * 指定フレームのページ権限で、参加者を編集者権限にする
+     * Membership
+     */
+    private function configurePagePermissionsForLinkedPages(User $member, array $frames)
+    {
+        $group = Group::create(['name' => 'フォーム連携メンバーシップテスト']);
+        $this->editor_group_id = $group->id;
+
+        GroupUser::create([
+            'group_id' => $group->id,
+            'user_id' => $member->id,
+        ]);
+
+        foreach ($frames as $frame) {
+            PageRole::create([
+                'page_id' => $frame->page_id,
+                'group_id' => $group->id,
+                'target' => 'base',
+                'role_name' => 'role_reporter',
+                'role_value' => 1,
+            ]);
+        }
+    }
+
+    /**
+     * ページ権限で編集者になった連携者が、自分の記事と添付ファイルを閲覧できることを検証する
+     */
+    private function assertPagePermissionLinkedPostAndFile($url, $title, $body, $role_label, $expand_selector = null)
+    {
+        $this->assertSame(1, preg_match('/\/file\/(\d+)/', $body, $matches), $role_label . 'の本文に添付ファイルリンクがあること');
+        $linked_upload = Uploads::find((int) $matches[1]);
+        $this->assertNotNull($linked_upload, $role_label . 'の添付ファイルレコードがあること');
+        $actual_hash = hash('sha256', Storage::get($this->getDirectory($linked_upload->id) . '/' . $linked_upload->id . '.' . $linked_upload->extension));
+
+        $this->browse(function (Browser $browser) use ($url, $title, $linked_upload, $actual_hash, $role_label, $expand_selector) {
+            $browser->visit($url);
+            if ($expand_selector) {
+                $browser->click($expand_selector)->pause(300);
+            }
+            $browser->assertSee($title);
+
+            // 連携した本人＋ページ権限で編集者に降格しても、ダウンロード可
+            $this->assertDownloadedHash($browser, $linked_upload, $actual_hash, $role_label);
+        });
+    }
+
+    /**
      * /file/{id} のレスポンス実体が期待ハッシュと一致すること（同じファイルだよね）を検証する
      * （/file/{id}/のURL直打ちでチェック）
      */
@@ -785,6 +937,7 @@ class FormsPluginLinkageTest extends DuskTestCase
 
         $this->assertEquals($expected_hash, hash('sha256', $bytes), $role_label . 'の連携した添付ファイルの取得可否');
     }
+
     /**
      * CRLFをLFへ正規化する
      */
@@ -796,6 +949,12 @@ class FormsPluginLinkageTest extends DuskTestCase
 
     protected function tearDown(): void
     {
+        if ($this->editor_group_id) {
+            PageRole::where('group_id', $this->editor_group_id)->delete();
+            GroupUser::where('group_id', $this->editor_group_id)->delete();
+            Group::whereKey($this->editor_group_id)->delete();
+        }
+
         if (!empty($this->temporary_access_users)) {
             UsersRoles::whereIn('users_id', $this->temporary_access_users)->delete();
             User::whereIn('id', $this->temporary_access_users)->delete();
