@@ -238,17 +238,19 @@ class FormsPluginLinkageTest extends DuskTestCase
     {
         // 準備
         //
-        $this->init();
-
-        $this->login(1);
-        $this->createLinkageTargets();
-        $this->createForm();
-        $this->configureLinkage();
-
         $linker = $this->createTemporaryAccessUser('role_article_admin');     // コンテンツ管理者（一時的）
         $editor = $this->createTemporaryAccessUser('role_reporter');
         $approver = $this->createTemporaryAccessUser('role_approval');
         $moderator = $this->createTemporaryAccessUser('role_article');
+
+        $this->init();
+
+        // 連携者でログイン
+        $this->login($linker->id);
+
+        $this->createLinkageTargets();
+        $this->createForm();
+        $this->configureLinkage();
 
         $this->submitForm(true);
 
@@ -263,7 +265,7 @@ class FormsPluginLinkageTest extends DuskTestCase
             ->latest('id')
             ->first();
         $this->assertNotNull($base_post, '基となるブログ連携記事が作成されていること');
-        $this->assertEquals(1, $base_post->created_id, '基記事の作成者が連携者（ユーザ1）であること');
+        $this->assertEquals($linker->id, $base_post->created_id, '基記事の作成者が連携者であること');
 
         $this->assertSame(1, preg_match('/\/file\/(\d+)/', $base_post->post_text, $matches), '基記事本文に連携ファイルリンクがあること');
         $linked_upload = Uploads::find((int) $matches[1]);
