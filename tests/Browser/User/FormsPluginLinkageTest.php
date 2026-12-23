@@ -229,6 +229,118 @@ class FormsPluginLinkageTest extends DuskTestCase
     }
 
     /**
+     * 基記事から連携ファイルリンクを削除し、別バケツの記事へ張った場合のダウンロード可否を検証する
+     * ※ 記事から連携ファイルリンクを削除した場合、と同じ結果
+     *
+     * @group user
+     */
+    public function testLinkRemovedFromBasePostAndAddedToAnotherBucket()
+    {
+        // 準備
+        //
+        $this->init();
+
+        $this->login(1);
+        $this->createLinkageTargets();
+        $this->createForm();
+        $this->configureLinkage();
+
+        $linker = $this->createTemporaryAccessUser('role_arrangement');     // プラグイン管理者
+        $editor = $this->createTemporaryAccessUser('role_reporter');
+        $approver = $this->createTemporaryAccessUser('role_approval');
+        $moderator = $this->createTemporaryAccessUser('role_article');
+
+        $this->submitForm(true);
+
+        // フォームの登録一覧から連携
+        $this->registerOtherPlugins();
+
+        // blog のみでチェック
+        //
+        $blogs_id = Blogs::where('bucket_id', $this->blogs_frame->bucket_id)->first()->id;
+        $base_post = BlogsPosts::where('blogs_id', $blogs_id)
+            ->where('post_title', 'フォーム「連携テストフォーム」から連携')
+            ->latest('id')
+            ->first();
+        $this->assertNotNull($base_post, '基となるブログ連携記事が作成されていること');
+        $this->assertEquals(1, $base_post->created_id, '基記事の作成者が連携者（ユーザ1）であること');
+
+        $this->assertSame(1, preg_match('/\/file\/(\d+)/', $base_post->post_text, $matches), '基記事本文に連携ファイルリンクがあること');
+        $linked_upload = Uploads::find((int) $matches[1]);
+        $this->assertNotNull($linked_upload, '連携ファイルレコードがあること');
+
+        $actual_hash = hash('sha256', Storage::get($this->getDirectory($linked_upload->id) . '/' . $linked_upload->id . '.' . $linked_upload->extension));
+        $forbidden_hash = hash('sha256', file_get_contents(storage_path(config('connect.forbidden_image_path'))));
+
+        // 基記事からリンクを削除
+        //
+        $base_post->status = StatusType::active;
+        $base_post->posted_at = now()->subMinute();
+        // 記事上書きで、連携ファイルリンクを削除
+        $base_post->post_text = '<p>基記事から連携ファイルリンクを削除しました。</p>';
+        $base_post->save();
+
+        $this->assertStringNotContainsString('/file/', $base_post->fresh()->post_text, '基記事本文から連携ファイルリンクを削除したこと');
+
+        // 別バケツに記事を作成し、削除したリンクを張る
+        //
+        $this->addPluginFirst(PluginName::getPluginName(PluginName::blogs), '/test/linkage-other-blog', AreaType::main);
+
+        $other_bucket = Buckets::create([
+            'bucket_name' => '連携ファイル別バケツテスト',
+            'plugin_name' => PluginName::getPluginName(PluginName::blogs),
+            'container_page_id' => $this->test_frame->page_id,
+        ]);
+        $other_blog = Blogs::create([
+            'bucket_id' => $other_bucket->id,
+            'blog_name' => '連携ファイル別バケツテスト',
+        ]);
+        // 別ページのフレームに別バケツを設定
+        $this->test_frame->bucket_id = $other_bucket->id;
+        $this->test_frame->save();
+
+        $other_post = BlogsPosts::create([
+            'blogs_id' => $other_blog->id,
+            'post_title' => '別バケツの記事から削除済みリンクを参照',
+            'posted_at' => now()->subMinute(),
+            // 別バケツ記事に基記事の連携ファイルリンクを貼る
+            'post_text' => '<p>別バケツの記事です。</p><a href="/file/' . $linked_upload->id . '">ドキュメント.pdf</a>',
+            'read_more_flag' => 0,
+            'status' => StatusType::active,
+            'created_id' => $linker->id,
+        ]);
+        $other_post->contents_id = $other_post->id;
+        $other_post->save();
+
+        $this->assertEquals($linker->id, $other_post->fresh()->created_id, '別バケツの記事の作成者が連携者であること');
+        $this->assertStringContainsString('/file/' . $linked_upload->id, $other_post->fresh()->post_text, '別バケツの記事に基記事の連携ファイルリンクを張ったこと');
+
+        $this->browse(function (Browser $browser) use ($linked_upload, $actual_hash, $forbidden_hash, $editor, $approver, $moderator, $linker) {
+            $browser->logout()->visit('/');
+            // forbidden
+            $this->assertDownloadedHash($browser, $linked_upload, $forbidden_hash, '別バケツ・未ログイン');
+
+            $browser->loginAs($editor)->visit('/');
+            // forbidden
+            $this->assertDownloadedHash($browser, $linked_upload, $forbidden_hash, '別バケツ・編集者');
+
+            $browser->loginAs($approver)->visit('/');
+            // forbidden
+            $this->assertDownloadedHash($browser, $linked_upload, $forbidden_hash, '別バケツ・承認者');
+
+            $browser->loginAs($linker)->visit('/');
+            // forbidden
+            $this->assertDownloadedHash($browser, $linked_upload, $forbidden_hash, '別バケツ・自分（連携した人）');
+
+            $browser->loginAs($moderator)->visit('/');
+            // 取得できる
+            $this->assertDownloadedHash($browser, $linked_upload, $actual_hash, '別バケツ・モデレータ');
+
+            $browser->logout();
+        });
+    }
+
+    /**
      * テストデータの初期処理
      */
     private function init()
@@ -357,8 +469,6 @@ class FormsPluginLinkageTest extends DuskTestCase
             'column_type' => FormColumnType::file,
             'column_name' => '添付ファイル',
             'required' => 0,
-            // 'rule_file_extensions' => 'pdf',
-            // 'rule_file_max_kb' => 10240,
             'display_sequence' => 3,
         ]);
     }
@@ -871,7 +981,6 @@ class FormsPluginLinkageTest extends DuskTestCase
 
     /**
      * 指定フレームのページ権限で、参加者を編集者権限にする
-     * Membership
      */
     private function configurePagePermissionsForLinkedPages(User $member, array $frames)
     {
