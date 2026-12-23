@@ -15,6 +15,7 @@ use App\Enums\UserStatus;
 use App\Models\Common\Buckets;
 use App\Models\Common\Frame;
 use App\Models\Common\Like;
+use App\Models\Common\Uploads;
 use App\Models\Core\FrameConfig;
 use App\Models\User\Bbses\Bbs;
 use App\Models\User\Bbses\BbsFrame;
@@ -23,6 +24,7 @@ use App\Models\User\Bbses\BbsPost;
 use App\Rules\CustomValiWysiwygMax;
 
 use App\Plugins\User\UserPluginBase;
+use App\Traits\CanDownloadByPostReference;
 
 /**
  * 掲示板・プラグイン
@@ -36,6 +38,8 @@ use App\Plugins\User\UserPluginBase;
  */
 class BbsesPlugin extends UserPluginBase
 {
+    use CanDownloadByPostReference;
+
     /* DB migrate
        php artisan make:migration create_bbses --create=bbses
        php artisan make:migration create_bbs_posts --create=bbs_posts
@@ -846,5 +850,24 @@ class BbsesPlugin extends UserPluginBase
 
         $count = Like::saveLike($this->frame->plugin_name, $bbs->id, $id);
         return $count;
+    }
+
+    /**
+     * ダウンロードできるか（ファイルダウンロード処理から呼ばれる）
+     *
+     * @param \Illuminate\Http\Request $request リクエスト
+     * @param Uploads $upload アップロードファイル
+     * @return array
+     * @see \App\Http\Controllers\Core\UploadController::callCheckMethod()
+     */
+    public static function canDownload($request, Uploads $upload): array
+    {
+        return self::canDownloadByPostReference($upload, [
+            'posts_table'   => 'bbs_posts',
+            'bucket_table'  => 'bbses',
+            'bucket_fk'     => 'bbs_id',
+            'body_columns'  => ['body'],
+            'has_posted_at' => false,
+        ]);
     }
 }

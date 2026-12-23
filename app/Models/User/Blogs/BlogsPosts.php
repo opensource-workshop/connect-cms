@@ -42,6 +42,7 @@ class BlogsPosts extends Model
         'status',
         'posted_at',
         'first_committed_at',
+        'created_id',
     ];
 
     /**

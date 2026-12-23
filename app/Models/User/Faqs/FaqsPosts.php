@@ -23,7 +23,7 @@ class FaqsPosts extends Model
     ];
 
     // 更新する項目の定義
-    protected $fillable = ['contents_id', 'faqs_id', 'post_title', 'post_text', 'categories_id', 'posted_at', 'display_sequence', 'status'];
+    protected $fillable = ['contents_id', 'faqs_id', 'post_title', 'post_text', 'categories_id', 'posted_at', 'display_sequence', 'status', 'created_id'];
 
     /**
      *  リスト表示用タイトル

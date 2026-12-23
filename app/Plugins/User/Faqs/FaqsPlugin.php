@@ -13,6 +13,7 @@ use App\Models\Core\Configs;
 use App\Models\Common\Buckets;
 use App\Models\Common\Categories;
 use App\Models\Common\Frame;
+use App\Models\Common\Uploads;
 use App\Models\Core\FrameConfig;
 use App\Models\User\Faqs\Faqs;
 use App\Models\User\Faqs\FaqsPosts;
@@ -21,6 +22,7 @@ use App\Models\User\Faqs\FaqsPostsTags;
 use App\Plugins\User\UserPluginBase;
 
 use App\Utilities\String\StringUtils;
+use App\Traits\CanDownloadByPostReference;
 
 use App\Rules\CustomValiWysiwygMax;
 
@@ -36,6 +38,7 @@ use App\Rules\CustomValiWysiwygMax;
  */
 class FaqsPlugin extends UserPluginBase
 {
+    use CanDownloadByPostReference;
 
     /* オブジェクト変数 */
 
@@ -1250,5 +1253,24 @@ EOD;
     {
         session()->forget('categories_id_'. $this->frame->id);
         session()->forget('search_keyword_'. $this->frame->id);
+    }
+
+    /**
+     * ダウンロードできるか（ファイルダウンロード処理から呼ばれる）
+     *
+     * @param \Illuminate\Http\Request $request リクエスト
+     * @param Uploads $upload アップロードファイル
+     * @return array
+     * @see \App\Http\Controllers\Core\UploadController::callCheckMethod()
+     */
+    public static function canDownload($request, Uploads $upload): array
+    {
+        return self::canDownloadByPostReference($upload, [
+            'posts_table'   => 'faqs_posts',
+            'bucket_table'  => 'faqs',
+            'bucket_fk'     => 'faqs_id',
+            'body_columns'  => ['post_text'],
+            'has_posted_at' => true,
+        ]);
     }
 }
