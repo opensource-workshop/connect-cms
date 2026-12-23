@@ -229,8 +229,8 @@ class FormsPluginLinkageTest extends DuskTestCase
     }
 
     /**
-     * 基記事から連携ファイルリンクを削除し、別バケツの記事へ張った場合のダウンロード可否を検証する
-     * ※ 記事から連携ファイルリンクを削除した場合、と同じ結果
+     * （基記事から連携ファイルリンクを削除し）別バケツの記事に基記事連携ファイルリンクを張った場合のダウンロード可否を検証する
+     * ※ 基記事から連携ファイルリンクを削除した場合と同じ動作
      *
      * @group user
      */
@@ -245,7 +245,7 @@ class FormsPluginLinkageTest extends DuskTestCase
         $this->createForm();
         $this->configureLinkage();
 
-        $linker = $this->createTemporaryAccessUser('role_arrangement');     // プラグイン管理者
+        $linker = $this->createTemporaryAccessUser('role_article_admin');     // コンテンツ管理者（一時的）
         $editor = $this->createTemporaryAccessUser('role_reporter');
         $approver = $this->createTemporaryAccessUser('role_approval');
         $moderator = $this->createTemporaryAccessUser('role_article');
@@ -314,6 +314,9 @@ class FormsPluginLinkageTest extends DuskTestCase
 
         $this->assertEquals($linker->id, $other_post->fresh()->created_id, '別バケツの記事の作成者が連携者であること');
         $this->assertStringContainsString('/file/' . $linked_upload->id, $other_post->fresh()->post_text, '別バケツの記事に基記事の連携ファイルリンクを張ったこと');
+
+        // ダウンロード検証前に、連携した人を編集者へ降格（ページ権限で編集者に降格した時を想定して、疑似的に再現）
+        $this->downgradeUserToEditor($linker);
 
         $this->browse(function (Browser $browser) use ($linked_upload, $actual_hash, $forbidden_hash, $editor, $approver, $moderator, $linker) {
             $browser->logout()->visit('/');
@@ -963,6 +966,21 @@ class FormsPluginLinkageTest extends DuskTestCase
     }
 
     /**
+     * 指定ユーザを編集者へ降格する
+     */
+    private function downgradeUserToEditor(User $member)
+    {
+        $base_roles = UsersRoles::where('users_id', $member->id)
+            ->where('target', 'base')
+            ->get();
+
+        foreach ($base_roles as $base_role) {
+            $base_role->role_name = 'role_reporter';
+            $base_role->save();
+        }
+    }
+
+    /**
      * 指定ロールを持つテストユーザを作成する
      */
     private function createTemporaryAccessUser($role_name)
@@ -1128,6 +1146,8 @@ class FormsPluginLinkageTest extends DuskTestCase
 
     protected function tearDown(): void
     {
+        // 後片付け
+        //
         if ($this->editor_group_id) {
             PageRole::where('group_id', $this->editor_group_id)->delete();
             GroupUser::where('group_id', $this->editor_group_id)->delete();
