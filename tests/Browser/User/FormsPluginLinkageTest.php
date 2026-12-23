@@ -129,7 +129,7 @@ class FormsPluginLinkageTest extends DuskTestCase
     }
 
     /**
-     * ページ権限で編集者になった連携者が、自分の記事と添付ファイルを閲覧できることを検証する
+     * ページ権限で編集者になった連携者が、（連携直後=一時保存でも）自分の連携記事と添付ファイルを閲覧できることを検証する
      *
      * @group user
      */
@@ -139,7 +139,8 @@ class FormsPluginLinkageTest extends DuskTestCase
         //
         $this->init();
 
-        $this->login(1);
+        $linker = User::findOrFail(1);
+        $this->login($linker->id);
         $this->createLinkageTargets();
         $this->createForm();
         $this->configureLinkage();
@@ -147,8 +148,7 @@ class FormsPluginLinkageTest extends DuskTestCase
         $this->logout();
         $this->submitForm(true);
 
-        $member = User::findOrFail(1);
-        $this->configurePagePermissionsForLinkedPages($member, [
+        $this->configurePagePermissionsForLinkedPages($linker, [
             $this->blogs_frame,
             $this->bbses_frame,
             $this->faqs_frame,
@@ -156,7 +156,7 @@ class FormsPluginLinkageTest extends DuskTestCase
 
         // 連携テスト
         //
-        $this->login(1);
+        $this->login($linker->id);
         $this->registerOtherPlugins();
 
         // blog：連携記事
@@ -167,7 +167,7 @@ class FormsPluginLinkageTest extends DuskTestCase
             ->latest('id')
             ->first();
         $this->assertNotNull($blog_post, '連携した記事が作成されていること');
-        $this->assertEquals(1, $blog_post->created_id, '連携した記事の作成者が、連携者本人であること');
+        $this->assertEquals($linker->id, $blog_post->created_id, '連携した記事の作成者が、連携者本人であること');
         $this->assertEquals(StatusType::temporary, $blog_post->status);
 
         // blog：他の利用者の記事
@@ -186,7 +186,7 @@ class FormsPluginLinkageTest extends DuskTestCase
         $other_post->contents_id = $other_post->id;
         $other_post->save();
 
-        // 自分の記事と添付ファイルを閲覧できることを検証
+        // （連携直後=一時保存でも）自分の連携記事と添付ファイルを閲覧できることを検証
         $this->assertPagePermissionLinkedPostAndFile(
             '/test/linkage-blog',
             $blog_post->post_title,
@@ -201,7 +201,7 @@ class FormsPluginLinkageTest extends DuskTestCase
             ->latest('id')
             ->first();
         $this->assertNotNull($bbs_post, '掲示板に連携した記事が作成されていること');
-        $this->assertEquals(1, $bbs_post->created_id, '掲示板連携記事の作成者が連携者本人であること');
+        $this->assertEquals($linker->id, $bbs_post->created_id, '掲示板連携記事の作成者が連携者本人であること');
         $this->assertEquals(StatusType::temporary, $bbs_post->status);
         $this->assertPagePermissionLinkedPostAndFile(
             '/test/linkage-bbs',
@@ -217,7 +217,7 @@ class FormsPluginLinkageTest extends DuskTestCase
             ->latest('id')
             ->first();
         $this->assertNotNull($faq_post, 'FAQに連携した記事が作成されていること');
-        $this->assertEquals(1, $faq_post->created_id, 'FAQ連携記事の作成者が連携者本人であること');
+        $this->assertEquals($linker->id, $faq_post->created_id, 'FAQ連携記事の作成者が連携者本人であること');
         $this->assertEquals(StatusType::temporary, $faq_post->status);
         $this->assertPagePermissionLinkedPostAndFile(
             '/test/linkage-faq',
