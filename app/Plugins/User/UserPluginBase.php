@@ -480,13 +480,13 @@ class UserPluginBase extends PluginBase
         // view の共通引数のセット
         $arg = $this->addArg($arg);
 
-        // アクションがある場合は、本体・オプション共通の Hook を探す。
+        // アクションがある場合は、プラグインと同じ名前空間のルートから Hook を探す。
         if (!empty($this->action)) {
             // クラス名をnamespace 毎取得
             $instance_name = explode('\\', get_class($this));
             if (!empty($instance_name[3]) && $instance_name[0] === 'App' && in_array($instance_name[1], ['Plugins', 'PluginsOption'], true) && $instance_name[2] === 'User') {
                 // プラグイン名とアクションから Hook クラス名を組み立てる。
-                $class_name = "App\Plugins\Hook\User\\" . $instance_name[3] . "\\" . $instance_name[3] . ucfirst($this->action) . "Hook";
+                $class_name = "App\\{$instance_name[1]}\\Hook\\User\\" . $instance_name[3] . "\\" . $instance_name[3] . ucfirst($this->action) . "Hook";
 
                 // クラスの存在チェック後、呼び出し
                 if (class_exists($class_name)) {

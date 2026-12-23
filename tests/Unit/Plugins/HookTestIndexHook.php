@@ -1,6 +1,6 @@
 <?php
 
-namespace App\Plugins\Hook\User\HookTest;
+namespace App\PluginsOption\Hook\User\HookTest;
 
 class HookTestIndexHook
 {
