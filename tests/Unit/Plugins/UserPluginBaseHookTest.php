@@ -2,6 +2,7 @@
 
 namespace Tests\Unit\Plugins;
 
+use App\PluginsOption\Hook\User\HookTest\HookTestIndexHook;
 use App\PluginsOption\User\HookTest\HookTestPlugin;
 use Illuminate\Http\Request;
 use Tests\TestCase;
@@ -35,10 +36,12 @@ class UserPluginBaseHookTest extends TestCase
     }
 
     /**
-     * 対応する Hook がないアクションでもビューを取得できる。
+     * 標準側にだけ対応する Hook があっても、オプションプラグインのビューには渡さない。
      */
     public function testOptionPluginCanCreateViewWithoutHook()
     {
+        class_alias(HookTestIndexHook::class, 'App\Plugins\Hook\User\HookTest\HookTestShowHook');
+
         $plugin = new HookTestPlugin();
         $plugin->action = 'show';
 
