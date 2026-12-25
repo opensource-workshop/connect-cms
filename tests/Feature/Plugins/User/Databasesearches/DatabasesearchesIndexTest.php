@@ -16,6 +16,7 @@ use App\Models\User\Databases\DatabasesInputs;
 use App\Models\User\Databasesearches\Databasesearches;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Tests\Feature\Plugins\User\DefaultBucketRolesFeatureTestTrait;
 use Tests\TestCase;
@@ -53,26 +54,7 @@ class DatabasesearchesIndexTest extends TestCase
         $this->seed();
         $this->travelTo(Carbon::parse('2026-06-20 12:00:00'));
 
-        [, $this->database_frame] = $this->createPluginFrame('databases');
-        $database_bucket = Buckets::factory()->create(['plugin_name' => 'databases']);
-        $this->database_frame->update(['bucket_id' => $database_bucket->id]);
-
-        $this->database = new Databases();
-        $this->database->bucket_id = $database_bucket->id;
-        $this->database->databases_name = '検索対象';
-        $this->database->save();
-
-        foreach (['名称', '地域', '番号'] as $index => $column_name) {
-            $column = new DatabasesColumns();
-            $column->databases_id = $this->database->id;
-            $column->column_type = DatabaseColumnType::text;
-            $column->column_name = $column_name;
-            $column->required = 0;
-            $column->search_flag = 1;
-            $column->display_sequence = $index + 1;
-            $column->save();
-            $this->columns[$column_name] = $column;
-        }
+        $this->database_frame = $this->createDatabase('検索対象');
 
         [$this->page, $this->frame] = $this->createPluginFrame('databasesearches');
         // ファクトリのURLはランダムな単語で、データベースのページと重複することがあるため固定する。
@@ -352,6 +334,64 @@ class DatabasesearchesIndexTest extends TestCase
     }
 
     /**
+     * 異なるデータベースの行も、対象のフレームに含まれていれば、まとめて並び替えて表示する。
+     *
+     * @dataProvider targetFrameProvider
+     */
+    public function testRecordsOfTargetDatabasesAreListedTogether(
+        int $frame_select,
+        array $target_databases,
+        ?array $condition,
+        array $expected_names
+    ): void {
+        $frame_ids = ['A' => $this->database_frame->id];
+        $listed = ['A1' => $this->createRecord(['名称' => 'A1', '地域' => '東'])];
+
+        // 同じ項目名を持つ、別のデータベースに切り替えて行を作成する。
+        $first_database = $this->database;
+        $first_columns = $this->columns;
+        $other_frame = $this->createDatabase('別のデータベース');
+        $frame_ids['B'] = $other_frame->id;
+        $listed['B1'] = $this->createRecord(['名称' => 'B1', '地域' => '東']);
+        $listed['B2'] = $this->createRecord(['名称' => 'B2', '地域' => '西']);
+
+        $this->database = $first_database;
+        $this->columns = $first_columns;
+        $listed['A2'] = $this->createRecord(['名称' => 'A2', '地域' => '西']);
+
+        $this->updateSetting([
+            'frame_select' => $frame_select,
+            'target_frame_ids' => implode(',', array_map(function ($name) use ($frame_ids) {
+                return $frame_ids[$name];
+            }, $target_databases)),
+            'condition' => is_null($condition) ? null : json_encode($condition),
+        ]);
+
+        $expected = array_map(function ($name) use ($listed, $frame_ids) {
+            return $frame_ids[$name[0]] . ':' . $listed[$name]->id;
+        }, $expected_names);
+        $this->assertSame($expected, $this->listedFrameAndIds());
+    }
+
+    /**
+     * フレームの選択方法、選択したデータベース、検索条件、表示される行
+     */
+    public function targetFrameProvider(): array
+    {
+        $east = ['name' => '地域', 'where' => 'ALL', 'request_default' => '東'];
+
+        return [
+            '全フレーム対象' => [0, [], null, ['A1', 'B1', 'B2', 'A2']],
+            '全フレーム対象・検索条件あり' => [0, [], $east, ['A1', 'B1']],
+            '全フレーム対象なら、選択したフレームは使わない' => [0, ['A'], null, ['A1', 'B1', 'B2', 'A2']],
+            '複数のデータベースを選択' => [1, ['A', 'B'], null, ['A1', 'B1', 'B2', 'A2']],
+            '複数のデータベースを選択・検索条件あり' => [1, ['A', 'B'], $east, ['A1', 'B1']],
+            '片方のデータベースだけを選択' => [1, ['B'], null, ['B1', 'B2']],
+            '片方のデータベースだけを選択・検索条件あり' => [1, ['B'], $east, ['B1']],
+        ];
+    }
+
+    /**
      * 権限によって非表示の項目は、一覧に値を表示しない。
      */
     public function testColumnsHiddenByRoleAreNotDisplayed(): void
@@ -413,7 +453,7 @@ class DatabasesearchesIndexTest extends TestCase
     }
 
     /**
-     * 値で絞り込まなければ、縦持ちの項目データは表示する行の分だけ取得する。
+     * 値で絞り込まなければ、表示しない行のID や項目データを取得しない。
      *
      * @dataProvider unfilteredConditionProvider
      */
@@ -425,11 +465,11 @@ class DatabasesearchesIndexTest extends TestCase
         DB::enableQueryLog();
         $this->assertSame([$ids[0]], $this->listedIds());
 
-        $input_cols_queries = $this->inputColsQueries()->reject(function ($query) {
-            return strpos($query['query'], 'exists (select') !== false;
-        })->values();
-        $this->assertCount(1, $input_cols_queries);
-        $this->assertSame([$ids[0]], $input_cols_queries[0]['bindings']);
+        // SQLの書き方に依存しないよう、実行されたSQLが返す行ID で確認する。
+        $fetched_ids = $this->inputColsQueries()->flatMap(function ($query) {
+            return collect(DB::select($query['query'], $query['bindings']))->pluck('databases_inputs_id');
+        })->filter()->unique()->values()->all();
+        $this->assertSame([$ids[0]], $fetched_ids);
     }
 
     /**
@@ -458,6 +498,35 @@ class DatabasesearchesIndexTest extends TestCase
         $this->get($this->page->permanent_link)->assertOk()->assertDontSee('表示しない行');
 
         $this->assertCount(0, $this->inputColsQueries());
+    }
+
+    /**
+     * データベースと項目を作成して以降の行の登録先にし、配置したフレームを返す。
+     */
+    private function createDatabase(string $databases_name): Frame
+    {
+        [, $frame] = $this->createPluginFrame('databases');
+        $bucket = Buckets::factory()->create(['plugin_name' => 'databases']);
+        $frame->update(['bucket_id' => $bucket->id]);
+
+        $this->database = new Databases();
+        $this->database->bucket_id = $bucket->id;
+        $this->database->databases_name = $databases_name;
+        $this->database->save();
+
+        foreach (['名称', '地域', '番号'] as $index => $column_name) {
+            $column = new DatabasesColumns();
+            $column->databases_id = $this->database->id;
+            $column->column_type = DatabaseColumnType::text;
+            $column->column_name = $column_name;
+            $column->required = 0;
+            $column->search_flag = 1;
+            $column->display_sequence = $index + 1;
+            $column->save();
+            $this->columns[$column_name] = $column;
+        }
+
+        return $frame;
     }
 
     /**
@@ -551,7 +620,7 @@ class DatabasesearchesIndexTest extends TestCase
     /**
      * 実行されたSQLのうち、縦持ちの項目データを参照するものを返す。
      */
-    private function inputColsQueries()
+    private function inputColsQueries(): Collection
     {
         return collect(DB::getQueryLog())->filter(function ($query) {
             return strpos($query['query'], '`databases_input_cols`') !== false;
