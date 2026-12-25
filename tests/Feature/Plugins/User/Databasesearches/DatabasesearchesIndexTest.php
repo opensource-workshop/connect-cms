@@ -340,12 +340,60 @@ class DatabasesearchesIndexTest extends TestCase
     }
 
     /**
-     * 絞り込みがなければ、縦持ちの項目データは表示する行の分だけ取得する。
+     * キーワード未入力の部分一致等は、対象の項目に値がある行だけを表示する。
+     *
+     * @dataProvider blankKeywordProvider
      */
-    public function testUnfilteredListDoesNotFetchEveryRecordId(): void
+    public function testBlankKeywordListsRecordsHavingValue(array $condition, array $expected_names): void
+    {
+        $ids = [
+            '両方あり' => $this->createRecord(['名称' => '両方あり', '地域' => '東'])->id,
+            '地域が空文字' => $this->createRecord(['名称' => '地域が空文字', '地域' => ''])->id,
+            '地域がNULL' => $this->createRecord(['名称' => '地域がNULL', '地域' => null])->id,
+            '地域なし' => $this->createRecord(['名称' => '地域なし'])->id,
+            '全てNULL' => $this->createRecord(['名称' => null, '地域' => null])->id,
+        ];
+        $this->updateSetting(['condition' => json_encode($condition)]);
+
+        $expected = array_map(function ($name) use ($ids) {
+            return $ids[$name];
+        }, $expected_names);
+        $this->assertSame($expected, $this->listedIds());
+    }
+
+    /**
+     * キーワード未入力になる条件と、表示される行
+     */
+    public function blankKeywordProvider(): array
+    {
+        $area_only = ['name' => '地域'];
+        $blank_all = ['name' => 'ALL', 'where' => 'PART', 'request' => 'kw'];
+        $blank_area = ['name' => '地域', 'where' => 'PART', 'request' => 'area'];
+
+        return [
+            '全項目の部分一致' => [$blank_all, ['両方あり', '地域が空文字', '地域がNULL', '地域なし']],
+            '項目指定の部分一致' => [$blank_area, ['両方あり', '地域が空文字']],
+            '項目指定の前方一致' => [array_merge($blank_area, ['where' => 'FRONT']), ['両方あり', '地域が空文字']],
+            '項目指定の後方一致' => [array_merge($blank_area, ['where' => 'REAR']), ['両方あり', '地域が空文字']],
+            '項目指定の完全一致は空文字の行だけ' => [array_merge($blank_area, ['where' => 'ALL']), ['地域が空文字']],
+            '項目名だけの条件はNULLも含む' => [$area_only, ['両方あり', '地域が空文字', '地域がNULL', '全てNULL']],
+            '複数条件' => [[$blank_all, $area_only], ['両方あり', '地域が空文字', '地域がNULL']],
+            '入力済みの条件との組み合わせ' => [
+                [$blank_area, ['name' => '名称', 'where' => 'PART', 'request_default' => '両方']],
+                ['両方あり'],
+            ],
+        ];
+    }
+
+    /**
+     * 値で絞り込まなければ、縦持ちの項目データは表示する行の分だけ取得する。
+     *
+     * @dataProvider unfilteredConditionProvider
+     */
+    public function testUnfilteredListDoesNotFetchEveryRecordId(?array $condition): void
     {
         $ids = $this->createRecords(3);
-        $this->updateSetting(['view_count' => 1]);
+        $this->updateSetting(['view_count' => 1, 'condition' => is_null($condition) ? null : json_encode($condition)]);
 
         DB::enableQueryLog();
         $this->assertSame([$ids[0]], $this->listedIds());
@@ -355,6 +403,20 @@ class DatabasesearchesIndexTest extends TestCase
         })->values();
         $this->assertCount(1, $input_cols_queries);
         $this->assertSame([$ids[0]], $input_cols_queries[0]['bindings']);
+    }
+
+    /**
+     * 値で絞り込まない条件
+     */
+    public function unfilteredConditionProvider(): array
+    {
+        return [
+            '条件なし' => [null],
+            '空の配列' => [[]],
+            '項目名だけの条件' => [['name' => '名称']],
+            'キーワード未入力（全項目）' => [['name' => 'ALL', 'where' => 'PART', 'request' => 'kw']],
+            'キーワード未入力（項目指定）' => [['name' => '名称', 'where' => 'PART', 'request' => 'kw']],
+        ];
     }
 
     /**

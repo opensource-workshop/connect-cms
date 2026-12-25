@@ -72,7 +72,7 @@ class DatabasesearchesPlugin extends UserPluginBase
      *  条件が複数あれば、条件毎にSQL 発行
      *  取得した行のID が全条件にあるものを対象とする。<- データがカラムごとに縦持ちなので。
      *  全条件でヒットした行ID で必要データ再取得 <- ページネートのため。
-     *  絞り込む条件がなければ、行ID は取得せずに必要データを取得する。
+     *  値で絞り込まない条件（キーワード未入力を含む）は、行ID を取得せずに項目の有無だけを必要データの取得時に確認する。
      *
      *  (ex.) 当日：0315 結果：LineID = 1 のみ対象
      *                         条件1,    条件2
@@ -115,8 +115,11 @@ class DatabasesearchesPlugin extends UserPluginBase
         }
 
         // 複数条件に対応するため、一旦、条件を配列にする。
-        if (is_array($condition_str)) {
+        if (is_array($condition_str) && $condition_str) {
             $conditions = $condition_str;
+        } elseif (is_array($condition_str)) {
+            // 空の配列は、条件なしとして扱う。
+            $conditions = array(json_decode('{}'));
         } else {
             $conditions = array($condition_str);
         }
@@ -158,8 +161,10 @@ class DatabasesearchesPlugin extends UserPluginBase
                 && (!empty($setting['filter_search_keyword']) || !empty($setting['filter_search_columns']));
         });
 
-        // 絞り込みがある条件毎の行ID
+        // 値で絞り込む条件毎の行ID
         $inputs_ids_array = [];
+        // 値で絞り込まない条件（項目の有無だけを確認する）
+        $exists_conditions = [];
 
         // 条件毎にループ
         foreach ($conditions as $condition) {
@@ -233,11 +238,19 @@ class DatabasesearchesPlugin extends UserPluginBase
                 $inputs_query->where('value', '<=', $request_keyword);
             }
 
-            // 行を絞り込む指定がなければ、対象データベースの全行ID を取得しない。
+            // 値で絞り込まない条件は、対象データベースの全行ID を取得せず、項目の有無だけを確認する。
             // （検索キーワードのセッション保持は必要なため、ここで判定する）
-            $has_name = property_exists($condition, 'name') && $condition->name && $condition->name != 'ALL';
             $has_where = property_exists($condition, 'where') && !empty($condition->where);
-            if (!$has_frame_filter && !$has_name && !$has_where) {
+            // キーワード未入力の LIKE は、NULL 以外の全ての値に一致する。
+            $is_blank_like = $has_where
+                && in_array($condition->where, ['PART', 'FRONT', 'REAR'], true)
+                && (string) $request_keyword === '';
+            if (!$has_frame_filter && (!$has_where || $is_blank_like)) {
+                $has_name = property_exists($condition, 'name') && $condition->name && $condition->name != 'ALL';
+                $exists_conditions[] = [
+                    'column_name' => $has_name ? $condition->name : null,
+                    'is_not_null' => $is_blank_like,
+                ];
                 continue;
             }
 
@@ -268,19 +281,27 @@ class DatabasesearchesPlugin extends UserPluginBase
                     ->orWhere('databases_inputs.expires_at', '>', Carbon::now());
             });
 
+        // 値で絞り込まない条件は、対象の項目がある行だけにする（項目の値が1件もない行は表示しない）
+        foreach ($exists_conditions as $exists_condition) {
+            $inputs_ids->whereExists(function ($query) use ($exists_condition) {
+                $query->selectRaw('1')
+                    ->from('databases_input_cols')
+                    ->join('databases_columns', 'databases_columns.id', '=', 'databases_input_cols.databases_columns_id')
+                    ->whereColumn('databases_input_cols.databases_inputs_id', 'databases_inputs.id');
+                if ($exists_condition['column_name']) {
+                    $query->where('databases_columns.column_name', $exists_condition['column_name']);
+                }
+                if ($exists_condition['is_not_null']) {
+                    $query->whereNotNull('databases_input_cols.value');
+                }
+            });
+        }
+
         if ($inputs_ids_array) {
             // 条件全てに合致した行ID で絞り込む
             // ※ 条件のSQLをサブクエリとして埋め込むと、表示設定の絞り込みがある場合に行毎に実行されて極端に遅くなるため、取得済みのID を渡す。
             $inputs_ids_marge = count($inputs_ids_array) > 1 ? array_intersect(...$inputs_ids_array) : $inputs_ids_array[0];
             $inputs_ids->whereIn('databases_inputs.id', $inputs_ids_marge);
-        } else {
-            // 項目の値が1件もない行は表示しない
-            $inputs_ids->whereExists(function ($query) {
-                $query->selectRaw('1')
-                    ->from('databases_input_cols')
-                    ->join('databases_columns', 'databases_columns.id', '=', 'databases_input_cols.databases_columns_id')
-                    ->whereColumn('databases_input_cols.databases_inputs_id', 'databases_inputs.id');
-            });
         }
 
         // bugfix: フレーム指定の場合、同じデータベースを複数フレームで指定した場合の対応漏れ
