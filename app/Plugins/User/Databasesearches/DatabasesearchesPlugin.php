@@ -9,6 +9,7 @@ use Carbon\Carbon;
 use App\Models\Common\Buckets;
 use App\Models\Common\Frame;
 use App\Models\User\Databases\DatabasesInputCols;
+use App\Models\User\Databases\DatabasesInputs;
 use App\Models\User\Databasesearches\Databasesearches;
 
 use App\Plugins\User\UserPluginBase;
@@ -71,6 +72,7 @@ class DatabasesearchesPlugin extends UserPluginBase
      *  条件が複数あれば、条件毎にSQL 発行
      *  取得した行のID が全条件にあるものを対象とする。<- データがカラムごとに縦持ちなので。
      *  全条件でヒットした行ID で必要データ再取得 <- ページネートのため。
+     *  絞り込む条件がなければ、行ID は取得せずに必要データを取得する。
      *
      *  (ex.) 当日：0315 結果：LineID = 1 のみ対象
      *                         条件1,    条件2
@@ -99,6 +101,11 @@ class DatabasesearchesPlugin extends UserPluginBase
             $databasesearches = new Databasesearches();
         }
         $databasesearches = $databasesearches ?? new Databasesearches();
+
+        // バケツ未設定なら一覧を表示しないため、検索せずにバケツ空テンプレートを呼び出す。
+        if (empty($databasesearches->id)) {
+            return $this->commonView('empty_bucket');
+        }
 
         // データベース検索設定がまだの場合の対応
         if (empty($databasesearches->condition)) {
@@ -144,6 +151,15 @@ class DatabasesearchesPlugin extends UserPluginBase
 
         // 複数の条件の例
         // [{"name":"From月日","where":"LE","request_default":"TODAY-MD"},{"name":"To月日","where":"GE","request_default":"TODAY-MD"}]
+
+        // 表示設定の絞り込みが有効なフレームがあるか
+        $has_frame_filter = collect($databases_frames_settings)->contains(function ($setting) {
+            return !empty($setting['use_filter_flag'])
+                && (!empty($setting['filter_search_keyword']) || !empty($setting['filter_search_columns']));
+        });
+
+        // 絞り込みがある条件毎の行ID
+        $inputs_ids_array = [];
 
         // 条件毎にループ
         foreach ($conditions as $condition) {
@@ -217,6 +233,14 @@ class DatabasesearchesPlugin extends UserPluginBase
                 $inputs_query->where('value', '<=', $request_keyword);
             }
 
+            // 行を絞り込む指定がなければ、対象データベースの全行ID を取得しない。
+            // （検索キーワードのセッション保持は必要なため、ここで判定する）
+            $has_name = property_exists($condition, 'name') && $condition->name && $condition->name != 'ALL';
+            $has_where = property_exists($condition, 'where') && !empty($condition->where);
+            if (!$has_frame_filter && !$has_name && !$has_where) {
+                continue;
+            }
+
             // 行ID 取得のためのグルーピング
             $inputs_query->groupBy('databases_inputs_id')
                         ->groupBy('frames.id')
@@ -231,38 +255,33 @@ class DatabasesearchesPlugin extends UserPluginBase
             // Log::debug(var_export($inputs_query->get()->toArray(), true));
         }
 
-        // 条件毎の結果の結合
-        if (count($inputs_ids_array) > 1) {
-            $inputs_ids_marge = call_user_func_array("array_intersect", $inputs_ids_array);
-        } else {
-            $inputs_ids_marge = $inputs_ids_array[0];
-        }
-
-        // 条件全てに合致した行ID を元に、再度データ取得（ここでページネート指定する）
-        $inputs_ids = DatabasesInputCols::
-            select('databases_inputs_id', 'frames.id as frames_id', 'frames.page_id', 'databases.databases_name')
-            ->join('databases_columns', 'databases_columns.id', '=', 'databases_input_cols.databases_columns_id')
-            ->join('databases', 'databases.id', '=', 'databases_columns.databases_id')
+        // 表示する行の取得（ここでページネート指定する）
+        // 縦持ちの databases_input_cols ではなく、1行1レコードの databases_inputs を起点にする。
+        $inputs_ids = DatabasesInputs::
+            select('databases_inputs.id as databases_inputs_id', 'frames.id as frames_id', 'frames.page_id', 'databases.databases_name')
+            ->join('databases', 'databases.id', '=', 'databases_inputs.databases_id')
             ->join('frames', 'frames.bucket_id', '=', 'databases.bucket_id')
-            ->join('databases_inputs', function ($join) {
-                $join->on('databases_inputs.id', '=', 'databases_input_cols.databases_inputs_id')
-                    ->where('databases_inputs.status', '=', StatusType::active)
-                    ->where('databases_inputs.posted_at', '<=', Carbon::now())
-                    ->where(function ($query) {
-                        $query->whereNull('databases_inputs.expires_at')
-                            ->orWhere('databases_inputs.expires_at', '>', Carbon::now());
-                    });
-            })
-            ->whereIn('databases_inputs_id', $inputs_ids_marge)
-            ->groupBy('databases_inputs_id')
-            ->groupBy('frames.id')
-            ->groupBy('frames.page_id')
-            ->groupBy('databases.databases_name');
-            // bugfix: 入力データ1件の項目内で更新日がずれると重複を起こすため、updated_atのgroupBy不要。
-            // ->groupBy('databases_input_cols.updated_at');
-            // move: 少し下に移動
-            // ->orderBy('databases_input_cols.updated_at', 'desc')
-            // ->paginate($databasesearches->view_count, ["*"], "frame_{$frame_id}_page");
+            ->where('databases_inputs.status', StatusType::active)
+            ->where('databases_inputs.posted_at', '<=', Carbon::now())
+            ->where(function ($query) {
+                $query->whereNull('databases_inputs.expires_at')
+                    ->orWhere('databases_inputs.expires_at', '>', Carbon::now());
+            });
+
+        if ($inputs_ids_array) {
+            // 条件全てに合致した行ID で絞り込む
+            // ※ 条件のSQLをサブクエリとして埋め込むと、表示設定の絞り込みがある場合に行毎に実行されて極端に遅くなるため、取得済みのID を渡す。
+            $inputs_ids_marge = count($inputs_ids_array) > 1 ? array_intersect(...$inputs_ids_array) : $inputs_ids_array[0];
+            $inputs_ids->whereIn('databases_inputs.id', $inputs_ids_marge);
+        } else {
+            // 項目の値が1件もない行は表示しない
+            $inputs_ids->whereExists(function ($query) {
+                $query->selectRaw('1')
+                    ->from('databases_input_cols')
+                    ->join('databases_columns', 'databases_columns.id', '=', 'databases_input_cols.databases_columns_id')
+                    ->whereColumn('databases_input_cols.databases_inputs_id', 'databases_inputs.id');
+            });
+        }
 
         // bugfix: フレーム指定の場合、同じデータベースを複数フレームで指定した場合の対応漏れ
         // フレーム（データベース指定）
@@ -317,6 +336,9 @@ class DatabasesearchesPlugin extends UserPluginBase
                 break;
         }
 
+        // 並び順が同じ値の行も、ページをまたいで順序を固定する。
+        $inputs_ids->orderBy('databases_inputs.id', 'asc')->orderBy('frames.id', 'asc');
+
         $inputs_ids = $inputs_ids->paginate($databasesearches->view_count, ["*"], "frame_{$frame_id}_page");
         // Log::debug(var_export($inputs_ids->toArray(), true));
         // Log::debug(var_export($inputs_ids_marge, true));
@@ -334,18 +356,13 @@ class DatabasesearchesPlugin extends UserPluginBase
         // Log::debug(var_export($input_cols->toArray(), true));
         // var_dump($hide_columns_ids);
 
-        if ($databasesearches->id) {
-            // 画面へ
-            return $this->view('databasesearches', [
-                'page_id'          => $page_id,
-                'databasesearches' => $databasesearches,
-                'inputs_ids'       => $inputs_ids,
-                'input_cols'       => $input_cols,
-            ]);
-        } else {
-            // バケツ空テンプレートを呼び出す。
-            return $this->commonView('empty_bucket');
-        }
+        // 画面へ
+        return $this->view('databasesearches', [
+            'page_id'          => $page_id,
+            'databasesearches' => $databasesearches,
+            'inputs_ids'       => $inputs_ids,
+            'input_cols'       => $input_cols,
+        ]);
     }
 
     /**
