@@ -263,9 +263,7 @@ class DatabasesearchesPlugin extends UserPluginBase
                         ;
 
             // データ取得
-            //$inputs_ids_array[] = $inputs_query->get();
             $inputs_ids_array[] = $inputs_query->get()->pluck('databases_inputs_id')->all();
-            // Log::debug(var_export($inputs_query->get()->toArray(), true));
         }
 
         // 表示する行の取得（ここでページネート指定する）
@@ -365,8 +363,6 @@ class DatabasesearchesPlugin extends UserPluginBase
         $inputs_ids->orderBy('databases_inputs.id', 'asc')->orderBy('frames.id', 'asc');
 
         $inputs_ids = $inputs_ids->paginate($databasesearches->view_count, ["*"], "frame_{$frame_id}_page");
-        // Log::debug(var_export($inputs_ids->toArray(), true));
-        // Log::debug(var_export($inputs_ids_marge, true));
 
         // 登録データ詳細の取得
         $input_cols = DatabasesInputCols::select('databases_input_cols.*', 'databases_columns.column_name', 'uploads.client_original_name', 'databases_columns.column_type')
@@ -378,8 +374,6 @@ class DatabasesearchesPlugin extends UserPluginBase
             ->orderBy('databases_inputs_id', 'asc')
             ->orderBy('databases_columns_id', 'asc')
             ->get();
-        // Log::debug(var_export($input_cols->toArray(), true));
-        // var_dump($hide_columns_ids);
 
         // 画面へ
         return $this->view('databasesearches', [
