@@ -300,8 +300,12 @@ class DatabasesearchesPlugin extends UserPluginBase
         if ($inputs_ids_array) {
             // 条件全てに合致した行ID で絞り込む
             // ※ 条件のSQLをサブクエリとして埋め込むと、表示設定の絞り込みがある場合に行毎に実行されて極端に遅くなるため、取得済みのID を渡す。
-            $inputs_ids_marge = count($inputs_ids_array) > 1 ? array_intersect(...$inputs_ids_array) : $inputs_ids_array[0];
-            $inputs_ids->whereIn('databases_inputs.id', $inputs_ids_marge);
+            // ※ 同じデータベースを複数フレームで指定すると行ID が重複するため、一意にする。
+            // ※ 件数が多いとMySQL のプレースホルダの上限（65,535個）を超えるため、整数にしてSQL に埋め込む。
+            $matched_inputs_ids = array_unique(
+                count($inputs_ids_array) > 1 ? array_intersect(...$inputs_ids_array) : $inputs_ids_array[0]
+            );
+            $inputs_ids->whereIntegerInRaw('databases_inputs.id', $matched_inputs_ids);
         }
 
         // bugfix: フレーム指定の場合、同じデータベースを複数フレームで指定した場合の対応漏れ

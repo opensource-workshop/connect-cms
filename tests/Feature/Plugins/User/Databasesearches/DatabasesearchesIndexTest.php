@@ -325,6 +325,33 @@ class DatabasesearchesIndexTest extends TestCase
     }
 
     /**
+     * 同じデータベースを複数フレームで指定しても、該当した行ID を重複させず、件数に上限のあるプレースホルダも使わずに検索する。
+     */
+    public function testMatchedRecordIdsAreUniqueAndNotBoundAsPlaceholders(): void
+    {
+        $ids = $this->createRecords(3);
+        [, $other_frame] = $this->createPluginFrame('databases');
+        $other_frame->update(['bucket_id' => $this->database->bucket_id]);
+        $this->updateSetting([
+            'target_frame_ids' => $this->database_frame->id . ',' . $other_frame->id,
+            'condition' => json_encode(['name' => '名称', 'where' => 'PART', 'request_default' => '行']),
+        ]);
+
+        DB::enableQueryLog();
+        $this->assertCount(6, $this->listedFrameAndIds());
+
+        $list_queries = collect(DB::getQueryLog())->pluck('query')->filter(function ($sql) {
+            return strpos($sql, '`databases_inputs`.`id` in (') !== false;
+        });
+        // 件数の取得と、表示する行の取得
+        $this->assertCount(2, $list_queries);
+        foreach ($list_queries as $sql) {
+            preg_match('/`databases_inputs`\.`id` in \(([^)]*)\)/', $sql, $matches);
+            $this->assertEqualsCanonicalizing(array_map('strval', $ids), explode(', ', $matches[1]));
+        }
+    }
+
+    /**
      * 権限によって非表示の項目は、一覧に値を表示しない。
      */
     public function testColumnsHiddenByRoleAreNotDisplayed(): void
