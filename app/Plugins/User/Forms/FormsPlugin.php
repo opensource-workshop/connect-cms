@@ -3604,7 +3604,8 @@ ORDER BY forms_inputs_id, forms_columns_id
 
         // データの複製
         $new_upload = $upload->replicate();
-        // plugin_name = 'forms'、check_method = 'canDownload' は元の値を維持する
+        // check_method = 'canDownload' は元の値を維持する
+        $new_upload->plugin_name    = $frame->plugin_name;
         $new_upload->page_id        = $frame->page_id;
         $new_upload->temporary_flag = 0;
         $new_upload->download_count = 0;
